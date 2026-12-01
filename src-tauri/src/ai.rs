@@ -3412,7 +3412,8 @@ mod tests {
 
     #[test]
     fn a_watched_run_ends_with_an_error_at_the_output_cap() {
-        let dir = temp_root("cap");
+        // Its own folder: `plans_are_capped_at_500_steps` runs alongside and empties "cap".
+        let dir = temp_root("output-cap");
         let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into()));
         // Prints well past a 64-byte cap, then would run for 30 s.
         let line = "echo 0123456789012345678901234567890123456789& echo 0123456789012345678901234567890123456789& echo 0123456789012345678901234567890123456789& ping -n 30 127.0.0.1 >nul";
