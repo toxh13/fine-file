@@ -53,10 +53,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
-use windows_sys::Win32::Foundation::{ERROR_DIR_NOT_EMPTY, ERROR_SHARING_VIOLATION};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY, ERROR_SHARING_VIOLATION};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE,
+    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
 /// Steps a plan from AI or MCP keeps at most (rules make no more either).
@@ -145,6 +145,8 @@ const SAME_DRIVE: &str = "같은 드라이브로는 옮길 수 없어요";
 const MOVED_LOST: &str = "옮긴 항목을 찾을 수 없어요";
 const ALREADY_SMALL: &str = "이미 압축돼 있거나 압축해도 줄지 않아요";
 const NOT_RECYCLED: &str = "휴지통으로 옮기지 못했어요";
+const TRASH_IN_USE: &str = "다른 프로그램이 쓰고 있는 파일이 있어서 휴지통으로 옮기지 못했어요. 그 프로그램을 닫고 다시 해 보세요";
+const TRASH_NO_RIGHTS: &str = "이 계정으로 열 수 없는 항목이 있어서 휴지통으로 옮기지 못했어요 (권한이 없거나, 다른 계정·도구가 만들었거나, 보안 프로그램이 막고 있을 수 있어요)";
 const NO_RECYCLE_BIN: &str = "이 드라이브에는 휴지통이 없어서 지우지 않았어요 (지우면 되돌릴 수 없어요)";
 const BIN_DISABLED: &str = "이 드라이브는 휴지통을 쓰지 않도록 설정돼 있어서 지우지 않았어요 (지우면 되돌릴 수 없어요)";
 const BIN_TOO_SMALL: &str = "휴지통보다 커서 지우지 않았어요. 휴지통 속성에서 최대 크기를 늘리면 옮길 수 있어요";
@@ -1766,12 +1768,74 @@ fn recycle(events: &dyn Events, path: &str) -> Result<Ran, String> {
     let size = events.indexed_size(path).or_else(|| measure(p));
     let real = recycle_refusal(path, size)?;
     let deleted_from = unix_now();
-    trash::delete(p).map_err(|e| format!("{NOT_RECYCLED}: {e}"))?;
+    // What the probe finds leads; the shell's own words stay with it.
+    trash::delete(p).map_err(|e| match why_not_recycled(p) {
+        Some(why) => format!("{why} ({e})"),
+        None => format!("{NOT_RECYCLED}: {e}"),
+    })?;
     let deleted_to = unix_now();
     if exists(p) {
-        return Err(NOT_RECYCLED.into());
+        return Err(why_not_recycled(p).unwrap_or_else(|| NOT_RECYCLED.into()));
     }
     Ok(Ran::Done(Inverse::Restore { path: path.into(), real, deleted_from, deleted_to }, None))
+}
+
+/// Entries `why_not_recycled` looks at, at most: a huge folder is not read
+/// to the end only to word a refusal.
+const WHY_LOOKS: usize = 20_000;
+
+/// Why the Recycle Bin turned `path` down, when the shell only says it gave
+/// up: the first item in it another program holds (no sharing of delete) or
+/// this account may not open for removal or list. Opening asks only (no
+/// delete on close, no disposition); None when nothing explains it, after
+/// WHY_LOOKS entries, or once the app is closing.
+fn why_not_recycled(path: &Path) -> Option<String> {
+    let blame = |e: &io::Error, at: &Path| {
+        let why = match e.raw_os_error().map(|c| c as u32) {
+            Some(ERROR_SHARING_VIOLATION) => TRASH_IN_USE,
+            Some(ERROR_ACCESS_DENIED) => TRASH_NO_RIGHTS,
+            _ => return None,
+        };
+        Some(format!("{why}: {}", at.display()))
+    };
+    let mut todo = vec![path.to_path_buf()];
+    let mut looked = 0;
+    while let Some(at) = todo.pop() {
+        looked += 1;
+        if looked > WHY_LOOKS || closing() {
+            break;
+        }
+        let opened = OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(win::verbatim(&at));
+        let meta = match opened.and_then(|f| f.metadata()) {
+            Ok(m) => m,
+            Err(e) => match blame(&e, &at) {
+                Some(why) => return Some(why),
+                None => continue,
+            },
+        };
+        // A link is moved as itself; what it points to stays where it is.
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            continue;
+        }
+        match std::fs::read_dir(win::verbatim(&at)) {
+            // Named under `at` as given: the listing's own paths carry `\\?\`.
+            // Read no further than the looks left, however big the folder.
+            Ok(list) => {
+                let room = WHY_LOOKS.saturating_sub(looked + todo.len());
+                todo.extend(list.flatten().take(room).map(|e| at.join(e.file_name())));
+            }
+            Err(e) => {
+                if let Some(why) = blame(&e, &at) {
+                    return Some(why);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Names of files a folder's compression leaves alone: they are compressed
@@ -3436,6 +3500,105 @@ mod tests {
         let undone = store.load("p-bin").unwrap();
         assert_eq!(undone.plan.state, "undone", "{:?}", undone.plan.steps);
         assert_eq!(fs::read(&victim).unwrap(), b"keep me safe");
+    }
+
+    /// Runs one trash step on `item` (with a usable Recycle Bin) and gives the
+    /// step as it ended; None where this disk has no bin to try it with.
+    fn trash_once(t: &Temp, id: &str, item: &str) -> Option<PlanStep> {
+        if !win::has_recycle_bin(&t.root()) || win::recycle_policy(&t.root()).nuke {
+            return None;
+        }
+        let store = t.store();
+        store.write(&PlanFile::new(plan(id, &t.root(), "rules", vec![step(1, "trash", item, None)]))).unwrap();
+        run(&store, id, Work::Execute);
+        Some(store.load(id).unwrap().plan.steps.remove(0))
+    }
+
+    #[test]
+    fn a_file_another_program_holds_is_named_when_the_bin_turns_it_down() {
+        let _turn = one_at_a_time();
+        let t = Temp::new("bin-busy");
+        let folder = t.path(&format!("busy-{:08x}", win::random_u64() as u32));
+        fs::create_dir(&folder).unwrap();
+        let held = format!(r"{folder}\open.txt");
+        fs::write(&held, b"in use").unwrap();
+        let handle = OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
+        let Some(ended) = trash_once(&t, "p-busy", &folder) else { return };
+        drop(handle);
+        assert_eq!(ended.state, "failed");
+        let why = ended.error.unwrap_or_default();
+        assert!(why.starts_with(TRASH_IN_USE), "{why}");
+        // The path as the plan names it (no `\\?\`), then the shell's own words.
+        assert!(why.contains(&format!(": {held} (")), "{why}");
+        assert!(Path::new(&held).exists());
+    }
+
+    #[test]
+    fn a_held_file_on_its_own_is_named_when_the_bin_turns_it_down() {
+        let _turn = one_at_a_time();
+        let t = Temp::new("bin-solo");
+        let held = t.file(&format!("solo-{:08x}.txt", win::random_u64() as u32), b"in use");
+        let handle = OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
+        let Some(ended) = trash_once(&t, "p-solo", &held) else { return };
+        drop(handle);
+        assert_eq!(ended.state, "failed");
+        let why = ended.error.unwrap_or_default();
+        assert!(why.starts_with(TRASH_IN_USE) && why.contains(&format!(": {held} (")), "{why}");
+        assert!(Path::new(&held).exists());
+    }
+
+    /// Takes the deny on everyone off `0` again, also when a test panics.
+    struct Undeny(String);
+
+    impl Drop for Undeny {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("icacls").arg(&self.0).args(["/remove:d", "*S-1-1-0"]).output();
+        }
+    }
+
+    #[test]
+    fn a_folder_this_account_may_not_open_is_named_when_the_bin_turns_it_down() {
+        let _turn = one_at_a_time();
+        let t = Temp::new("bin-rights");
+        let folder = t.path(&format!("locked-{:08x}", win::random_u64() as u32));
+        fs::create_dir(&folder).unwrap();
+        fs::write(format!(r"{folder}\x.txt"), b"x").unwrap();
+        // Dropped before `t`, so the folder can be cleaned up.
+        let undeny = Undeny(folder.clone());
+        // Everyone is denied everything on the folder, like one another account made.
+        let denied = std::process::Command::new("icacls").arg(&folder).args(["/deny", "*S-1-1-0:(OI)(CI)F"]).output();
+        if !denied.is_ok_and(|o| o.status.success()) {
+            eprintln!("icacls is not available; skipped");
+            return;
+        }
+        let Some(ended) = trash_once(&t, "p-rights", &folder) else { return };
+        if ended.state == "done" {
+            // Bring it back from the bin first, so its deny comes off too.
+            run(&t.store(), "p-rights", Work::Undo);
+            drop(undeny);
+            eprintln!("this account may move the folder all the same (an elevated runner); skipped");
+            return;
+        }
+        drop(undeny);
+        let why = ended.error.unwrap_or_default();
+        assert!(why.starts_with(TRASH_NO_RIGHTS), "{why}");
+        assert!(why.contains(&format!(": {folder}")), "{why}");
+        assert!(Path::new(&folder).exists());
+    }
+
+    #[test]
+    fn nothing_is_blamed_where_nothing_is_in_the_way() {
+        let t = Temp::new("bin-clean");
+        let folder = t.path("clean");
+        fs::create_dir(&folder).unwrap();
+        let file = format!(r"{folder}\a.txt");
+        fs::write(&file, b"a").unwrap();
+        assert_eq!(why_not_recycled(Path::new(&folder)), None);
+        // A program that lets others delete what it has open is not in the way.
+        let shared = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).open(&file).unwrap();
+        assert_eq!(why_not_recycled(Path::new(&folder)), None);
+        drop(shared);
+        assert_eq!(why_not_recycled(Path::new(&t.path("gone"))), None);
     }
 
     #[test]
