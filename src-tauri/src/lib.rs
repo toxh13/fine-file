@@ -15,6 +15,7 @@ mod plans;
 mod preview;
 mod programs;
 mod providers;
+mod purge;
 mod scan;
 mod shellmenu;
 mod watch;
@@ -1656,6 +1657,7 @@ pub fn run() {
             reveal_path,
             rename_path,
             trash_paths,
+            purge::delete_forever,
             ops::create_folder,
             ops::start_transfer,
             ops::resolve_conflict,
