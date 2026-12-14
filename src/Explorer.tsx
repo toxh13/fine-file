@@ -131,6 +131,9 @@ const isDenied = (e: unknown) => /\(os error 5\)/.test(String(e));
 /** What a folder read through the admin session refuses (it is read-only). */
 const READ_ONLY = "관리자 권한으로 읽는 중이라 읽기만 할 수 있어요. 바꾸거나 옮기거나 지울 수 없어요";
 
+/** Why delete is off while one runs. */
+const DELETE_BUSY = "지우는 중이에요. 끝난 뒤에 다시 해 주세요";
+
 /** Where the list of plans is, for the toasts: under 정리 ▾, which a narrow window folds into "⋯". */
 const PLANS_AT = '툴바의 "정리 ▾ → 정리 계획 목록…"(창이 좁으면 "⋯" 안)';
 
@@ -759,6 +762,8 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   const [canPaste, setCanPaste] = useState<boolean | null>(null);
   const clipAsk = useRef(0);
   const [confirmTrash, setConfirmTrash] = useState<Entry[] | null>(null);
+  // What the Recycle Bin refused of the last delete, and why: asked about in a dialog.
+  const [trashFailed, setTrashFailed] = useState<{ items: Entry[]; failed: [string, string][] } | null>(null);
   const [dialog, setDialog] = useState<TabDialog | null>(null);
   // A folder this account may not open, read through the admin session (read-only).
   const [admin, setAdmin] = useState<AdminListing | null>(null);
@@ -941,7 +946,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     underRef.current = under;
     searchKey.current = `${query.trim()}\n${under ?? ""}`;
     activeRef.current = active;
-    busyRef.current = confirmTrash !== null || dialog !== null;
+    busyRef.current = confirmTrash !== null || trashFailed !== null || dialog !== null;
     dialogRef.current = dialog;
     // In AI mode name searches neither run again for changes nor land.
     modeRef.current = mode;
@@ -1846,7 +1851,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
 
   // Files dropped on this tab, not on a folder in it, go into the folder shown (App's drop).
   // Search results are no folder, and a folder read with administrator rights is read-only.
-  const dialogOpen = confirmTrash !== null || dialog !== null;
+  const dialogOpen = confirmTrash !== null || trashFailed !== null || dialog !== null;
   useLayoutEffect(() => {
     dropRef.current =
       dialogOpen || !path ? null : searching ? { refuse: DROP_ON_SEARCH } : readOnly ? { refuse: READ_ONLY } : { path };
@@ -1985,11 +1990,16 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     }
   };
 
-  const doTrash = async (items: Entry[]) => {
+  // To the Recycle Bin, or with `forever` for good (Windows asks first).
+  const doDelete = async (items: Entry[], forever: boolean) => {
     setConfirmTrash(null);
-    // One trash at a time: a second Delete while a long one runs would send the same paths again.
-    if (trashLock.busy) return;
+    // One delete at a time: a second Delete while a long one runs would send the same paths again.
+    if (trashLock.busy) {
+      toast(DELETE_BUSY);
+      return;
+    }
     trashLock.busy = true;
+    setTrashFailed(null);
     try {
       // Where the keyboard focus goes once the items are gone: the next row that stays,
       // else the one before them (so ArrowDown carries on from here, not from the top).
@@ -1999,29 +2009,38 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
         ? (rows.slice(idx[idx.length - 1] + 1).find((r) => !gone.has(r.path)) ??
           rows.slice(0, idx[0]).reverse().find((r) => !gone.has(r.path)))
         : undefined;
-      const r = await api.trash(items.map((i) => i.path));
+      const paths = items.map((i) => i.path);
+      const r = await (forever ? api.deleteForever(paths) : api.trash(paths));
       if (r.moved.length) {
-        toast(`휴지통으로 ${r.moved.length.toLocaleString()}개 옮겼어요`);
+        const n = r.moved.length.toLocaleString();
+        toast(forever ? `${n}개를 영구 삭제했어요` : `휴지통으로 ${n}개 옮겼어요`);
         const moved = new Set(r.moved);
         setSelected((s) => new Set([...s].filter((p) => !moved.has(p))));
         setAiRes((res) => (res?.jev ? jevWithout(res, res.jev, r.moved) : res));
-        // Read focus as it is now: the user may have moved on while the trash ran.
+        // Read focus as it is now: the user may have moved on while the delete ran.
         if (next) {
           setFocusPath((f) => (f !== null && moved.has(f) ? next.path : f));
           if (anchor.current !== null && moved.has(anchor.current)) anchor.current = next.path;
         }
         onChanged(id, changesOf(r.moved.map(parentOf), r.moved));
       }
-      // One toast per reason, not one per file (hundreds on a USB stick).
-      const byReason = new Map<string, string[]>();
-      for (const [p, why] of r.failed) {
-        const list = byReason.get(why);
-        if (list) list.push(p);
-        else byReason.set(why, [p]);
-      }
-      for (const [why, ps] of byReason) {
-        const name = ps[0].slice(ps[0].lastIndexOf("\\") + 1);
-        toast(ps.length === 1 ? `${name}: ${why}` : `${name} 외 ${ps.length - 1}개: ${why}`, "error");
+      if (!forever) {
+        if (r.failed.length) {
+          const refused = new Set(r.failed.map(([path]) => path));
+          setTrashFailed({ items: items.filter((i) => refused.has(i.path)), failed: r.failed });
+        }
+      } else {
+        // One toast per reason, not one per file.
+        const byReason = new Map<string, string[]>();
+        for (const [p, why] of r.failed) {
+          const list = byReason.get(why);
+          if (list) list.push(p);
+          else byReason.set(why, [p]);
+        }
+        for (const [why, ps] of byReason) {
+          const name = ps[0].slice(ps[0].lastIndexOf("\\") + 1);
+          toast(ps.length === 1 ? `${name}: ${why}` : `${name} 외 ${ps.length - 1}개: ${why}`, "error");
+        }
       }
     } catch (err) {
       toast(String(err), "error");
@@ -2226,7 +2245,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
         refreshView();
         return;
       }
-      if (typing || confirmTrash || dialog) return;
+      if (typing || confirmTrash || trashFailed || dialog) return;
       // Kept from the page: the browser would open its own menu (Back, Refresh, Print…).
       if (isMenuKey(ev)) {
         ev.preventDefault();
@@ -2298,7 +2317,9 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       } else if (ev.key === "F2" && selectedEntries.length === 1) {
         setRenaming(selectedEntries[0].path);
       } else if (ev.key === "Delete" && selectedEntries.length && !trashLock.busy) {
-        setConfirmTrash(selectedEntries);
+        // Shift+Delete: no question of our own, as Windows asks.
+        if (!ev.shiftKey) setConfirmTrash(selectedEntries);
+        else if (!ev.repeat) void doDelete(selectedEntries, true);
       } else if (ev.ctrlKey && isLetter(ev, "a")) {
         ev.preventDefault();
         setSelected(new Set(rows.map((r) => r.path)));
@@ -2311,7 +2332,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     const onKeyUp = (ev: KeyboardEvent) => {
       const t = ev.target as HTMLElement;
       const typing = t instanceof HTMLInputElement ? t.type !== "checkbox" : t.isContentEditable;
-      if (ev.key === "ContextMenu" && !typing && !confirmTrash && !dialog) ev.preventDefault();
+      if (ev.key === "ContextMenu" && !typing && !confirmTrash && !trashFailed && !dialog) ev.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKeyUp);
@@ -2875,7 +2896,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       label: "휴지통으로 이동",
       keys: "Delete",
       icon: Icon.trash,
-      off: noTrash ?? (trashLock.busy ? "휴지통으로 옮기는 중이에요. 끝난 뒤에 다시 해 주세요" : undefined),
+      off: noTrash ?? (trashLock.busy ? DELETE_BUSY : undefined),
       run: () => !trashLock.busy && setConfirmTrash(selectedEntries),
     },
   ];
@@ -3635,6 +3656,14 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
               >
                 휴지통으로 이동 (Delete)
               </button>
+              <button
+                className="danger"
+                disabled={trashLock.busy}
+                onClick={() => (setMenu(null), doDelete(selectedEntries, true))}
+                {...tip("purge")}
+              >
+                영구 삭제 (Shift+Delete)
+              </button>
               {/* Search results from several folders: only one item at a time. */}
               {canShell(selectedEntries) && (
                 <>
@@ -3663,12 +3692,40 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
             </p>
             <div className="actions">
               <button onClick={() => setConfirmTrash(null)}>취소</button>
-              <button className="primary danger" autoFocus onClick={() => doTrash(confirmTrash)}>
+              <button className="primary danger" autoFocus onClick={() => doDelete(confirmTrash, false)}>
                 휴지통으로 이동
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* In the tab shown only (a hidden dialog would still take the keys), after any other dialog. */}
+      {trashFailed && active && !dialog && (
+        <Dialog
+          title="휴지통으로 옮기지 못했어요"
+          onClose={() => setTrashFailed(null)}
+          onBackdrop={() => setTrashFailed(null)}
+        >
+          <h3>휴지통으로 옮기지 못했어요</h3>
+          {trashFailed.failed.slice(0, 5).map(([p, why]) => (
+            <p key={p}>
+              {shown(p.slice(p.lastIndexOf("\\") + 1))}: {why}
+            </p>
+          ))}
+          {trashFailed.failed.length > 5 && (
+            <p className="muted">외 {(trashFailed.failed.length - 5).toLocaleString()}개</p>
+          )}
+          <div className="actions">
+            <button onClick={() => doDelete(trashFailed.items, false)}>다시 시도</button>
+            <button className="danger" onClick={() => doDelete(trashFailed.items, true)}>
+              영구 삭제…
+            </button>
+            <button autoFocus onClick={() => setTrashFailed(null)}>
+              닫기
+            </button>
+          </div>
+        </Dialog>
       )}
 
       {/* The search runs over the folder shown when it opened; closing it cancels a search that runs. */}

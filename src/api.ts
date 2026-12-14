@@ -103,6 +103,8 @@ export const api = {
   reveal: (path: string) => invoke<void>("reveal_path", { path }),
   rename: (path: string, newName: string) => invoke<string>("rename_path", { path, newName }),
   trash: (paths: string[]) => invoke<TrashResult>("trash_paths", { paths }),
+  /** Permanent delete; Windows asks first. `moved` holds what is no longer there. */
+  deleteForever: (paths: string[]) => invoke<TrashResult>("delete_forever", { paths }),
   liveStatus: () => invoke<LiveStatus[]>("live_status"),
 };
 
