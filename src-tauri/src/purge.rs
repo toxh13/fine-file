@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use tauri::{AppHandle, State};
 use windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, E_ABORT, HWND};
@@ -24,18 +24,34 @@ const ROOT: &str = "드라이브 전체는 지우지 않아요";
 const ODD_NAME: &str = "이름이 점(.)이나 공백으로 끝나는 항목은 다른 항목으로 알아들을 수 있어서 지우지 않았어요";
 const NOT_DELETED: &str = "영구 삭제를 하지 못했어요";
 
-/// Why `path` may not be handed to the shell for deletion, if so.
-fn why_refused(path: &str) -> Option<&'static str> {
-    let p = Path::new(path);
-    // The shell would read `..` as a folder further up, and stop at a NUL.
-    if !p.is_absolute() || path.contains('\0') || p.components().any(|c| c == Component::ParentDir) {
-        Some(NOT_FULL)
-    } else if p.parent().is_none() {
-        Some(ROOT)
-    } else if !win::shell_can_name(p) {
-        Some(ODD_NAME)
+/// The path the shell is to get for `path`, or why it may not be deleted for
+/// good. All but the dot parts is checked on that very value.
+fn shell_path(path: &str) -> Result<PathBuf, &'static str> {
+    // `\` as the only separator: the shell does not parse `/`.
+    let plain = path.replace('/', "\\");
+    // In a `\\?\` or `\\.\` path `/` is part of a name, not a separator.
+    let verbatim = plain.starts_with(r"\\?\") || plain.starts_with(r"\\.\");
+    // Before the path is built: building a `\\?\` path resolves `..` itself.
+    let dots = plain.split('\\').any(|part| part == "." || part == "..");
+    if dots || path.contains('\0') || (verbatim && path.contains('/')) {
+        return Err(NOT_FULL);
+    }
+    let item: PathBuf = Path::new(&plain).components().collect();
+    let drive_or_share = matches!(
+        item.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(
+            prefix.kind(),
+            Prefix::Disk(_) | Prefix::VerbatimDisk(_) | Prefix::UNC(..) | Prefix::VerbatimUNC(..)
+        )
+    );
+    if !drive_or_share || !item.is_absolute() {
+        Err(NOT_FULL)
+    } else if item.parent().is_none() {
+        Err(ROOT)
+    } else if !win::shell_can_name(&item) {
+        Err(ODD_NAME)
     } else {
-        None
+        Ok(item)
     }
 }
 
@@ -76,29 +92,18 @@ pub(crate) fn shell_delete(owner: Option<HWND>, items: &[PathBuf], flags: FILEOP
     }
 }
 
-/// What became of the paths given to `purge`.
-struct Purged {
-    /// No longer there.
-    gone: Vec<String>,
-    /// Refused before the shell was asked, with the reason.
-    failed: Vec<(String, String)>,
-    /// An error from the shell; some items may be gone all the same.
-    shell: Result<(), String>,
-}
-
 /// Deletes what may be deleted of `paths` on a thread of its own (the shell's
 /// dialogs must not hold the UI thread) and looks at what is left.
-fn purge(owner: Option<usize>, paths: Vec<String>, flags: FILEOPERATION_FLAGS) -> Purged {
+fn purge(owner: Option<usize>, paths: Vec<String>, flags: FILEOPERATION_FLAGS) -> TrashResult {
     let mut failed = Vec::new();
     let mut asked = Vec::new();
     for p in paths {
-        match why_refused(&p) {
-            Some(why) => failed.push((p, why.to_string())),
-            None => asked.push(p),
+        match shell_path(&p) {
+            Ok(item) => asked.push((p, item)),
+            Err(why) => failed.push((p, why.to_string())),
         }
     }
-    // `\` as the only separator: the shell does not parse `/`.
-    let items: Vec<PathBuf> = asked.iter().map(|p| Path::new(&p.replace('/', "\\")).components().collect()).collect();
+    let items: Vec<PathBuf> = asked.iter().map(|(_, item)| item.clone()).collect();
     let shell = if items.is_empty() {
         Ok(())
     } else {
@@ -113,15 +118,23 @@ fn purge(owner: Option<usize>, paths: Vec<String>, flags: FILEOPERATION_FLAGS) -
         .join()
         .unwrap_or_else(|_| Err(NOT_DELETED.into()))
     };
-    // What the user skipped or cancelled is still there, and is in neither list.
-    let gone = asked
-        .into_iter()
-        .filter(|p| {
-            std::fs::symlink_metadata(win::verbatim(Path::new(p)))
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        })
-        .collect();
-    Purged { gone, failed, shell }
+    outcome(asked, failed, shell)
+}
+
+/// Sorts what the shell was asked for (each path as given and as the shell got
+/// it) by what is left. After an error, what is left has failed; without one
+/// the user skipped or cancelled it, and it is in neither list. The shell's own
+/// words are English, so they are not passed on.
+fn outcome(asked: Vec<(String, PathBuf)>, mut failed: Vec<(String, String)>, shell: Result<(), String>) -> TrashResult {
+    let mut moved = Vec::new();
+    for (p, item) in asked {
+        if std::fs::symlink_metadata(win::verbatim(&item)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            moved.push(p);
+        } else if shell.is_err() {
+            failed.push((p, NOT_DELETED.to_string()));
+        }
+    }
+    TrashResult { moved, failed }
 }
 
 /// Deletes items for good, after Windows has asked the user. `moved` in the
@@ -141,7 +154,7 @@ pub(crate) async fn delete_forever(
         // No FOF_NOCONFIRMATION: Windows asks first. No FOF_ALLOWUNDO: for good.
         let done = purge(Some(owner), paths, FOFX_SHOWELEVATIONPROMPT);
         let mut changed = HashSet::new();
-        for p in &done.gone {
+        for p in &done.moved {
             if let Some((d, s)) = drive_of(p).and_then(|d| shared.get(&d).map(|s| (d, s))) {
                 let mut ix = s.write().unwrap();
                 if let Some(n) = ix.find(p) {
@@ -156,8 +169,7 @@ pub(crate) async fn delete_forever(
     for d in changed {
         save_later(&app, d);
     }
-    done.shell?;
-    Ok(TrashResult { moved: done.gone, failed: done.failed })
+    Ok(done)
 }
 
 #[cfg(test)]
@@ -190,9 +202,8 @@ mod tests {
 
         let done = purge(None, vec![text(&folder)], QUIET);
 
-        assert_eq!(done.shell, Ok(()));
         assert!(done.failed.is_empty(), "{:?}", done.failed);
-        assert_eq!(done.gone, vec![text(&folder)]);
+        assert_eq!(done.moved, vec![text(&folder)]);
         assert!(!folder.exists());
         let binned = trash::os_limited::list().unwrap();
         assert!(!binned.iter().any(|item| item.name.to_string_lossy() == leaf.as_str()));
@@ -209,7 +220,7 @@ mod tests {
         let done = purge(None, vec![odd.clone()], QUIET);
 
         assert_eq!(done.failed, vec![(odd, ODD_NAME.to_string())]);
-        assert!(done.gone.is_empty());
+        assert!(done.moved.is_empty());
         assert_eq!(std::fs::read_to_string(&sibling).unwrap(), "keep");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -217,17 +228,110 @@ mod tests {
     // Asks only for the refusal, so that no mistake here can reach the shell with a drive root.
     #[test]
     fn a_drive_root_and_a_relative_path_are_refused() {
-        assert_eq!(why_refused(r"C:\"), Some(ROOT));
-        assert_eq!(why_refused(r"\\server\share"), Some(ROOT));
+        assert_eq!(shell_path(r"C:\"), Err(ROOT));
+        assert_eq!(shell_path(r"\\server\share"), Err(ROOT));
         for relative in ["abc", r"a\b", "C:abc", r"\abc", ""] {
-            assert_eq!(why_refused(relative), Some(NOT_FULL), "{relative}");
+            assert_eq!(shell_path(relative), Err(NOT_FULL), "{relative}");
         }
         // The shell would resolve these to a folder further up, even to the drive itself.
         for up in [r"C:\a\..", r"C:\a\..\b"] {
-            assert_eq!(why_refused(up), Some(NOT_FULL), "{up}");
+            assert_eq!(shell_path(up), Err(NOT_FULL), "{up}");
         }
-        assert_eq!(why_refused("C:\\a\0b"), Some(NOT_FULL));
-        assert_eq!(why_refused(r"C:\a\abc."), Some(ODD_NAME));
-        assert_eq!(why_refused(r"C:\a\b"), None);
+        assert_eq!(shell_path("C:\\a\0b"), Err(NOT_FULL));
+        assert_eq!(shell_path(r"C:\a\abc."), Err(ODD_NAME));
+    }
+
+    // Only the check: none of these may ever reach the shell.
+    #[test]
+    fn a_verbatim_path_that_resolves_further_up_is_refused() {
+        for up in [
+            r"\\?\C:\x/../",
+            r"\\?\C:\x/..\y",
+            r"\\?\C:\x\..",
+            r"\\?\C:\x\..\y",
+            r"\\.\C:\x/../",
+            "//?/C:/x/y",
+        ] {
+            assert_eq!(shell_path(up), Err(NOT_FULL), "{up}");
+        }
+    }
+
+    #[test]
+    fn only_drive_and_share_paths_without_dot_parts_are_taken() {
+        for odd in [r"\\.\C:\a", r"\\?\Volume{00000000-0000-0000-0000-000000000000}\a", r"\\?\GLOBALROOT\a"] {
+            assert_eq!(shell_path(odd), Err(NOT_FULL), "{odd}");
+        }
+        for dot in [r"C:\a\.", r"C:\a\.\", r"C:\a\.\b", "C:/a/.", r"\\?\C:\a\.", r"\\server\share\a\."] {
+            assert_eq!(shell_path(dot), Err(NOT_FULL), "{dot}");
+        }
+        for (given, taken) in [
+            (r"C:\a\b", r"C:\a\b"),
+            ("C:/a/b/", r"C:\a\b"),
+            (r"\\server\share\a", r"\\server\share\a"),
+            (r"\\?\C:\a", r"\\?\C:\a"),
+            (r"\\?\UNC\server\share\a", r"\\?\UNC\server\share\a"),
+        ] {
+            assert_eq!(shell_path(given).map(|p| text(&p)), Ok(taken.to_string()), "{given}");
+        }
+    }
+
+    // No shell here: what is told after it failed with one item gone and one left.
+    #[test]
+    fn a_shell_error_is_told_by_what_is_left() {
+        let dir = temp("outcome");
+        let (gone, left) = (dir.join("gone"), dir.join("left"));
+        std::fs::write(&left, "x").unwrap();
+        let asked = || vec![(text(&gone), gone.clone()), (text(&left), left.clone())];
+
+        let done = outcome(asked(), Vec::new(), Err("Some English words".into()));
+        assert_eq!(done.moved, vec![text(&gone)]);
+        assert_eq!(done.failed, vec![(text(&left), NOT_DELETED.to_string())]);
+
+        // The user cancelled or skipped: what is left is in neither list.
+        let done = outcome(asked(), Vec::new(), Ok(()));
+        assert_eq!(done.moved, vec![text(&gone)]);
+        assert!(done.failed.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `dir\target\keep.txt`, for a junction to point at.
+    fn target_in(dir: &Path) -> PathBuf {
+        let target = dir.join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), "keep").unwrap();
+        target
+    }
+
+    #[test]
+    fn a_junction_is_deleted_and_its_target_stays() {
+        let dir = temp("junction");
+        let target = target_in(&dir);
+        let link = dir.join("link");
+        crate::ops::create_junction(&link, &target).unwrap();
+
+        let done = purge(None, vec![text(&link)], QUIET);
+
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        assert_eq!(done.moved, vec![text(&link)]);
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert_eq!(std::fs::read_to_string(target.join("keep.txt")).unwrap(), "keep");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_junction_inside_a_deleted_folder_is_not_followed() {
+        let dir = temp("nested");
+        let target = target_in(&dir);
+        let folder = dir.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        crate::ops::create_junction(&folder.join("link"), &target).unwrap();
+
+        let done = purge(None, vec![text(&folder)], QUIET);
+
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        assert_eq!(done.moved, vec![text(&folder)]);
+        assert!(std::fs::symlink_metadata(&folder).is_err());
+        assert_eq!(std::fs::read_to_string(target.join("keep.txt")).unwrap(), "keep");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
