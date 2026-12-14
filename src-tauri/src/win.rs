@@ -1,7 +1,7 @@
 //! Thin wrappers over the Windows APIs fine-file needs.
 
 use serde::Serialize;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{c_void, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -13,7 +13,7 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_IO_PENDING, ERROR_NOT_ALL_ASSIGNED,
-    ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
@@ -27,21 +27,22 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, GetDiskFreeSpaceExW, GetDiskFreeSpaceW, GetDriveTypeW,
     GetFileType, GetLogicalDrives, GetVolumeInformationW, GetLongPathNameW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
-    MoveFileExW, QueryDosDeviceW, ReadFile, WriteFile, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE,
-    FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_READ_ATTRIBUTES, FILE_TYPE_PIPE, PIPE_ACCESS_DUPLEX,
+    MoveFileExW, QueryDosDeviceW, ReadFile, WriteFile, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_PIPE, PIPE_ACCESS_DUPLEX,
     PIPE_ACCESS_INBOUND, SECURITY_ANONYMOUS, WIN32_FIND_DATAW,
 };
 use windows_sys::core::{GUID, PWSTR};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, IO_STATUS_BLOCK, OVERLAPPED};
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcessToken, WaitForMultipleObjects,
-    WaitForSingleObject, INFINITE,
+    CreateEventW, GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    WaitForMultipleObjects, WaitForSingleObject, INFINITE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86, IsUserAnAdmin, SHGetKnownFolderPath,
@@ -442,23 +443,10 @@ pub fn other_instances() -> u32 {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
     let Ok(exe) = std::env::current_exe() else { return 0 };
     let exe = long_path(&exe.to_string_lossy());
     let Some(name) = Path::new(&exe).file_name().map(|n| n.to_string_lossy().into_owned()) else { return 0 };
     let me = std::process::id();
-    let path_of = |pid: u32| unsafe {
-        let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
-        if process.0.is_null() {
-            return None;
-        }
-        let mut buf = vec![0u16; 32768];
-        let mut len = buf.len() as u32;
-        (QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0)
-            .then(|| long_path(&String::from_utf16_lossy(&buf[..len as usize])))
-    };
     unsafe {
         let snapshot = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
         if snapshot.0 == INVALID_HANDLE_VALUE {
@@ -473,7 +461,7 @@ pub fn other_instances() -> u32 {
             if pid != me
                 && parent != me
                 && from_wide(&entry.szExeFile).eq_ignore_ascii_case(&name)
-                && path_of(pid).is_none_or(|p| p.eq_ignore_ascii_case(&exe))
+                && image_of(pid).is_none_or(|p| long_path(&p).eq_ignore_ascii_case(&exe))
             {
                 count += 1;
             }
@@ -518,6 +506,83 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// FileProcessIdsUsingFileInformation (FILE_INFORMATION_CLASS, wdm.h).
+const FILE_PROCESS_IDS_USING_FILE_INFORMATION: i32 = 47;
+/// The list is longer than the buffer given for it (ntstatus.h).
+const STATUS_INFO_LENGTH_MISMATCH: NTSTATUS = 0xC000_0004_u32 as NTSTATUS;
+
+// As in ops.rs: one feature of windows-sys (Wdk) for one function is not worth it.
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn NtQueryInformationFile(file: HANDLE, io: *mut IO_STATUS_BLOCK, info: *mut c_void, length: u32, class: i32) -> NTSTATUS;
+}
+
+/// The program files (`orca-sidecar.exe`) of the other processes with a handle
+/// on this very file or folder, each named once. Empty when Windows does not
+/// tell; a process this account may not ask is left out.
+pub fn holders(path: &Path) -> Vec<String> {
+    // Asking for attributes alone, sharing all: in nobody's way, and in no
+    // handle's way.
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(verbatim(path));
+    let Ok(file) = opened else { return Vec::new() };
+    // FILE_PROCESS_IDS_USING_FILE_INFORMATION: a ULONG count, then that many
+    // ULONG_PTR ids, each in a slot of its own.
+    let mut list = vec![0usize; 64];
+    loop {
+        let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        let length = std::mem::size_of_val(list.as_slice()) as u32;
+        let status = unsafe {
+            NtQueryInformationFile(
+                file.as_raw_handle() as HANDLE,
+                &mut io,
+                list.as_mut_ptr().cast(),
+                length,
+                FILE_PROCESS_IDS_USING_FILE_INFORMATION,
+            )
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH && list.len() < 1 << 16 {
+            list.resize(list.len() * 4, 0);
+        } else if status < 0 {
+            return Vec::new();
+        } else {
+            break;
+        }
+    }
+    let count = unsafe { *list.as_ptr().cast::<u32>() } as usize;
+    let me = std::process::id();
+    let mut names: Vec<String> = Vec::new();
+    for &pid in list.iter().skip(1).take(count) {
+        if pid as u32 == me {
+            continue;
+        }
+        let Some(image) = image_of(pid as u32) else { continue };
+        let Some(name) = Path::new(&image).file_name() else { continue };
+        let name = name.to_string_lossy().into_owned();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The program file a process runs, when Windows lets this account ask.
+fn image_of(pid: u32) -> Option<String> {
+    unsafe {
+        let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
+        if process.0.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        (QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0)
+            .then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
 }
 
 pub enum ElevateError {
@@ -1174,6 +1239,85 @@ pub fn ask_yes_no(owner: Option<usize>, title: &str, text: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A process that holds a folder, ended with all it started when dropped.
+    pub(crate) struct Holding(std::process::Child);
+
+    impl Holding {
+        /// `cmd /c ping` with `dir` as its working folder, as a terminal left there has it.
+        pub(crate) fn shell(dir: &Path) -> Holding {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/c", "ping", "-n", "30", "127.0.0.1"]).current_dir(dir);
+            Holding::start(command, dir)
+        }
+
+        /// A copy of this test binary with `dir` open and sharing all, as a file
+        /// watcher has it: `dir` may be removed, a folder above it may not be moved.
+        pub(crate) fn watcher(dir: &Path) -> Holding {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "win::tests::holds_a_folder_for_another_test"]).env("FF_TEST_HOLD", dir);
+            Holding::start(command, dir)
+        }
+
+        /// Gives the process as long as it takes to have `dir` open.
+        fn start(mut command: std::process::Command, dir: &Path) -> Holding {
+            let child = Holding(command.stdout(std::process::Stdio::null()).spawn().unwrap());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while holders(dir).is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            child
+        }
+    }
+
+    impl Drop for Holding {
+        fn drop(&mut self) {
+            // The tree: ping, started by cmd, holds the folder too.
+            let _ = std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &self.0.id().to_string()]).output();
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Not a test by itself: what `Holding::watcher` runs.
+    #[test]
+    fn holds_a_folder_for_another_test() {
+        let Some(dir) = std::env::var_os("FF_TEST_HOLD") else { return };
+        // std's default sharing: read, write and delete.
+        let _open = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(30));
+    }
+
+    /// Whether `names` has the shell `Holding::shell` starts, or its ping.
+    pub(crate) fn names_the_shell(text: &str) -> bool {
+        let text = text.to_ascii_lowercase();
+        text.contains("cmd.exe") || text.contains("ping.exe")
+    }
+
+    #[test]
+    fn holders_names_the_other_programs_with_a_folder_open() {
+        let base = std::env::temp_dir().join(format!("ff-holders-{}", std::process::id()));
+        let held = base.join("held");
+        std::fs::create_dir_all(&held).unwrap();
+        // This process is left out.
+        let mine = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&held)
+            .unwrap();
+        assert_eq!(holders(&held), Vec::<String>::new());
+        drop(mine);
+        let child = Holding::shell(&held);
+        let names = holders(&held);
+        drop(child);
+        assert_eq!(holders(&base.join("gone")), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(names.iter().any(|n| n.eq_ignore_ascii_case("cmd.exe") || n.eq_ignore_ascii_case("PING.EXE")), "{names:?}");
+    }
 
     #[test]
     fn other_instances_leave_out_this_process_and_its_children() {

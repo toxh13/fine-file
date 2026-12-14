@@ -1446,19 +1446,22 @@ async fn trash_paths(paths: Vec<String>, app: AppHandle, state: State<'_, AppSta
                 result.failed.push((p, format!("{BIN_TOO_SMALL} (휴지통 최대 {}MB)", max >> 20)));
                 continue;
             }
-            match trash::delete(&p) {
-                Ok(()) => {
-                    if let Some((d, s)) = drive_of(&p).and_then(|d| shared.get(&d).map(|s| (d, s))) {
-                        let mut ix = s.write().unwrap();
-                        if let Some(n) = ix.find(&p) {
-                            ix.remove(n);
-                            changed.insert(d);
-                        }
-                    }
-                    result.moved.push(p);
-                }
-                Err(e) => result.failed.push((p, e.to_string())),
+            // The shell's own words are English and name nothing: what the probe
+            // finds is said instead, also where it claims success and leaves the item.
+            let gone = trash::delete(&p).is_ok() && std::fs::symlink_metadata(win::verbatim(Path::new(&p))).is_err();
+            if !gone {
+                let why = plans::why_not_recycled(Path::new(&p)).unwrap_or_else(|| plans::NOT_RECYCLED.into());
+                result.failed.push((p, why));
+                continue;
             }
+            if let Some((d, s)) = drive_of(&p).and_then(|d| shared.get(&d).map(|s| (d, s))) {
+                let mut ix = s.write().unwrap();
+                if let Some(n) = ix.find(&p) {
+                    ix.remove(n);
+                    changed.insert(d);
+                }
+            }
+            result.moved.push(p);
         }
         (result, changed)
     })

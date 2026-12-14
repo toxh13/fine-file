@@ -43,7 +43,7 @@ use crate::dups::{self, DupGroup};
 use crate::index::{Index, FLAG_DELETED, FLAG_DIR, FLAG_HARDLINK, FLAG_NOT_LINK, FLAG_REPARSE, ROOT};
 use crate::{classify, ops, win};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -144,7 +144,7 @@ const ONLY_FOLDERS: &str = "폴더만 다른 드라이브로 옮길 수 있어�
 const SAME_DRIVE: &str = "같은 드라이브로는 옮길 수 없어요";
 const MOVED_LOST: &str = "옮긴 항목을 찾을 수 없어요";
 const ALREADY_SMALL: &str = "이미 압축돼 있거나 압축해도 줄지 않아요";
-const NOT_RECYCLED: &str = "휴지통으로 옮기지 못했어요";
+pub(crate) const NOT_RECYCLED: &str = "휴지통으로 옮기지 못했어요";
 const TRASH_IN_USE: &str = "다른 프로그램이 쓰고 있는 파일이 있어서 휴지통으로 옮기지 못했어요. 그 프로그램을 닫고 다시 해 보세요";
 const TRASH_NO_RIGHTS: &str = "이 계정으로 열 수 없는 항목이 있어서 휴지통으로 옮기지 못했어요 (권한이 없거나, 다른 계정·도구가 만들었거나, 보안 프로그램이 막고 있을 수 있어요)";
 const NO_RECYCLE_BIN: &str = "이 드라이브에는 휴지통이 없어서 지우지 않았어요 (지우면 되돌릴 수 없어요)";
@@ -1786,17 +1786,15 @@ const WHY_LOOKS: usize = 20_000;
 
 /// Why the Recycle Bin turned `path` down, when the shell only says it gave
 /// up: the first item in it another program holds (no sharing of delete) or
-/// this account may not open for removal or list. Opening asks only (no
-/// delete on close, no disposition); None when nothing explains it, after
-/// WHY_LOOKS entries, or once the app is closing.
-fn why_not_recycled(path: &Path) -> Option<String> {
-    let blame = |e: &io::Error, at: &Path| {
-        let why = match e.raw_os_error().map(|c| c as u32) {
-            Some(ERROR_SHARING_VIOLATION) => TRASH_IN_USE,
-            Some(ERROR_ACCESS_DENIED) => TRASH_NO_RIGHTS,
-            _ => return None,
-        };
-        Some(format!("{why}: {}", at.display()))
+/// this account may not open for removal or list, else the first folder in it
+/// a program has open at all (`first_held_folder`). Opening asks only (no
+/// delete on close, no disposition); None when nothing explains it. Each pass
+/// stops after WHY_LOOKS, or once the app is closing.
+pub(crate) fn why_not_recycled(path: &Path) -> Option<String> {
+    let blame = |e: &io::Error, at: &Path| match e.raw_os_error().map(|c| c as u32) {
+        Some(ERROR_SHARING_VIOLATION) => Some(in_use(at, &win::holders(at))),
+        Some(ERROR_ACCESS_DENIED) => Some(format!("{TRASH_NO_RIGHTS}: {}", at.display())),
+        _ => None,
     };
     let mut todo = vec![path.to_path_buf()];
     let mut looked = 0;
@@ -1834,6 +1832,43 @@ fn why_not_recycled(path: &Path) -> Option<String> {
                 }
             }
         }
+    }
+    first_held_folder(path)
+}
+
+/// TRASH_IN_USE about `at`, with the programs holding it where they are known.
+fn in_use(at: &Path, holders: &[String]) -> String {
+    if holders.is_empty() {
+        format!("{TRASH_IN_USE}: {}", at.display())
+    } else {
+        format!("{TRASH_IN_USE} — {}: {}", holders.join(", "), at.display())
+    }
+}
+
+/// A file watcher lets all it has open be removed, so every open above goes
+/// through, yet a folder cannot be moved while anything under it is open. The
+/// first folder of `path`, itself first and then level by level, that another
+/// program has a handle on. Links are not followed; WHY_LOOKS folders at most.
+fn first_held_folder(path: &Path) -> Option<String> {
+    if !std::fs::symlink_metadata(win::verbatim(path)).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let mut todo = VecDeque::from([path.to_path_buf()]);
+    let mut looked = 0;
+    while let Some(at) = todo.pop_front() {
+        if closing() {
+            break;
+        }
+        looked += 1;
+        let holders = win::holders(&at);
+        if !holders.is_empty() {
+            return Some(in_use(&at, &holders));
+        }
+        let Ok(list) = std::fs::read_dir(win::verbatim(&at)) else { continue };
+        // A link's type is not a folder's here, a junction's neither.
+        let folders = list.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir()));
+        let room = WHY_LOOKS.saturating_sub(looked + todo.len());
+        todo.extend(folders.take(room).map(|e| at.join(e.file_name())));
     }
     None
 }
@@ -3599,6 +3634,35 @@ mod tests {
         assert_eq!(why_not_recycled(Path::new(&folder)), None);
         drop(shared);
         assert_eq!(why_not_recycled(Path::new(&t.path("gone"))), None);
+    }
+
+    #[test]
+    fn the_program_holding_a_folder_deep_inside_is_named() {
+        let t = Temp::new("bin-cwd");
+        let held = t.0.join(r"top\z\held");
+        fs::create_dir_all(&held).unwrap();
+        let child = win::tests::Holding::shell(&held);
+        let why = why_not_recycled(&t.0.join("top"));
+        drop(child);
+        let why = why.unwrap_or_default();
+        assert!(why.starts_with(TRASH_IN_USE) && why.contains("held"), "{why}");
+        assert!(win::tests::names_the_shell(&why), "{why}");
+    }
+
+    #[test]
+    fn a_watcher_that_lets_each_folder_be_removed_is_named_all_the_same() {
+        let t = Temp::new("bin-watched");
+        let held = t.0.join(r"top\z\held");
+        fs::create_dir_all(&held).unwrap();
+        fs::create_dir_all(t.0.join(r"top\a")).unwrap();
+        fs::write(t.0.join(r"top\a\x.txt"), b"x").unwrap();
+        let child = win::tests::Holding::watcher(&held);
+        let moved = fs::rename(t.0.join("top"), t.0.join("moved"));
+        let why = why_not_recycled(&t.0.join("top"));
+        drop(child);
+        assert!(moved.is_err(), "the handle inside keeps the folder where it is");
+        let exe = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(why, Some(format!("{TRASH_IN_USE} — {exe}: {}", held.display())));
     }
 
     #[test]
