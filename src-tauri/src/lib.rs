@@ -1400,6 +1400,8 @@ async fn rename_path(path: String, new_name: String, app: AppHandle, state: Stat
 struct TrashResult {
     moved: Vec<String>,
     failed: Vec<(String, String)>,
+    /// Gone before anything was done (permanent delete only).
+    missing: Vec<String>,
 }
 
 const NO_RECYCLE_BIN: &str = "이 드라이브에는 휴지통이 없어서 지우지 않았어요 (지우면 되돌릴 수 없어요)";
@@ -1415,7 +1417,7 @@ async fn trash_paths(paths: Vec<String>, app: AppHandle, state: State<'_, AppSta
     let shared: HashMap<String, Shared> =
         paths.iter().filter_map(|p| drive_of(p)).filter_map(|d| state.get(&d).map(|s| (d, s))).collect();
     let (result, changed) = blocking(move || {
-        let mut result = TrashResult { moved: Vec::new(), failed: Vec::new() };
+        let mut result = TrashResult { moved: Vec::new(), failed: Vec::new(), missing: Vec::new() };
         let mut changed = HashSet::new();
         for p in paths {
             if !win::has_recycle_bin(&p) {
@@ -1449,7 +1451,7 @@ async fn trash_paths(paths: Vec<String>, app: AppHandle, state: State<'_, AppSta
             }
             // The shell's own words are English and name nothing: what the probe
             // finds is said instead, also where it claims success and leaves the item.
-            let gone = trash::delete(&p).is_ok() && std::fs::symlink_metadata(win::verbatim(Path::new(&p))).is_err();
+            let gone = trash::delete(&p).is_ok() && purge::is_gone(Path::new(&p));
             if !gone {
                 let why = plans::why_not_recycled(Path::new(&p)).unwrap_or_else(|| plans::NOT_RECYCLED.into());
                 result.failed.push((p, why));

@@ -134,6 +134,10 @@ const READ_ONLY = "관리자 권한으로 읽는 중이라 읽기만 할 수 있
 /** Why delete is off while one runs. */
 const DELETE_BUSY = "지우는 중이에요. 끝난 뒤에 다시 해 주세요";
 
+/** How trash_paths' reasons begin where trying again cannot help: no bin, bin off, too big, odd name. */
+const ODD_NAME_WHY = "이름이 점(.)이나 공백으로 끝나는";
+const NO_RETRY_WHY = ["이 드라이브에는 휴지통이 없어서", "이 드라이브는 휴지통을 쓰지 않도록", "휴지통보다 커서", ODD_NAME_WHY];
+
 /** Where the list of plans is, for the toasts: under 정리 ▾, which a narrow window folds into "⋯". */
 const PLANS_AT = '툴바의 "정리 ▾ → 정리 계획 목록…"(창이 좁으면 "⋯" 안)';
 
@@ -1990,6 +1994,23 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     }
   };
 
+  // The failure dialog is about the folder it came up in.
+  useEffect(() => setTrashFailed(null), [path]);
+
+  // One toast per reason, not one per file (hundreds on a USB stick).
+  const toastFailed = (failed: [string, string][]) => {
+    const byReason = new Map<string, string[]>();
+    for (const [p, why] of failed) {
+      const list = byReason.get(why);
+      if (list) list.push(p);
+      else byReason.set(why, [p]);
+    }
+    for (const [why, ps] of byReason) {
+      const name = ps[0].slice(ps[0].lastIndexOf("\\") + 1);
+      toast(ps.length === 1 ? `${name}: ${why}` : `${name} 외 ${ps.length - 1}개: ${why}`, "error");
+    }
+  };
+
   // To the Recycle Bin, or with `forever` for good (Windows asks first).
   const doDelete = async (items: Entry[], forever: boolean) => {
     setConfirmTrash(null);
@@ -2014,33 +2035,27 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       if (r.moved.length) {
         const n = r.moved.length.toLocaleString();
         toast(forever ? `${n}개를 영구 삭제했어요` : `휴지통으로 ${n}개 옮겼어요`);
-        const moved = new Set(r.moved);
+      }
+      // What was gone already leaves the list and the selection too, uncounted.
+      const left = [...r.moved, ...r.missing];
+      if (left.length) {
+        const moved = new Set(left);
         setSelected((s) => new Set([...s].filter((p) => !moved.has(p))));
-        setAiRes((res) => (res?.jev ? jevWithout(res, res.jev, r.moved) : res));
+        setAiRes((res) => (res?.jev ? jevWithout(res, res.jev, left) : res));
         // Read focus as it is now: the user may have moved on while the delete ran.
         if (next) {
           setFocusPath((f) => (f !== null && moved.has(f) ? next.path : f));
           if (anchor.current !== null && moved.has(anchor.current)) anchor.current = next.path;
         }
-        onChanged(id, changesOf(r.moved.map(parentOf), r.moved));
+        onChanged(id, changesOf(left.map(parentOf), left));
       }
-      if (!forever) {
-        if (r.failed.length) {
-          const refused = new Set(r.failed.map(([path]) => path));
-          setTrashFailed({ items: items.filter((i) => refused.has(i.path)), failed: r.failed });
-        }
+      // The dialog takes the focus, which would commit a half-typed name; and after a
+      // move to another folder it would be about the wrong one. Toasts then.
+      if (!forever && r.failed.length && !typingNow() && pathRef.current === path) {
+        const refused = new Set(r.failed.map(([p]) => p));
+        setTrashFailed({ items: items.filter((i) => refused.has(i.path)), failed: r.failed });
       } else {
-        // One toast per reason, not one per file.
-        const byReason = new Map<string, string[]>();
-        for (const [p, why] of r.failed) {
-          const list = byReason.get(why);
-          if (list) list.push(p);
-          else byReason.set(why, [p]);
-        }
-        for (const [why, ps] of byReason) {
-          const name = ps[0].slice(ps[0].lastIndexOf("\\") + 1);
-          toast(ps.length === 1 ? `${name}: ${why}` : `${name} 외 ${ps.length - 1}개: ${why}`, "error");
-        }
+        toastFailed(r.failed);
       }
     } catch (err) {
       toast(String(err), "error");
@@ -2316,9 +2331,11 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
         toast(READ_ONLY);
       } else if (ev.key === "F2" && selectedEntries.length === 1) {
         setRenaming(selectedEntries[0].path);
-      } else if (ev.key === "Delete" && selectedEntries.length && !trashLock.busy) {
-        // Shift+Delete: no question of our own, as Windows asks.
-        if (!ev.shiftKey) setConfirmTrash(selectedEntries);
+      } else if (ev.key === "Delete" && selectedEntries.length) {
+        // Shift+Delete: no question of our own, as Windows asks. A held key counts once.
+        if (trashLock.busy) {
+          if (!ev.repeat) toast(DELETE_BUSY);
+        } else if (!ev.shiftKey) setConfirmTrash(selectedEntries);
         else if (!ev.repeat) void doDelete(selectedEntries, true);
       } else if (ev.ctrlKey && isLetter(ev, "a")) {
         ev.preventDefault();
@@ -3717,10 +3734,14 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
             <p className="muted">외 {(trashFailed.failed.length - 5).toLocaleString()}개</p>
           )}
           <div className="actions">
-            <button onClick={() => doDelete(trashFailed.items, false)}>다시 시도</button>
-            <button className="danger" onClick={() => doDelete(trashFailed.items, true)}>
-              영구 삭제…
-            </button>
+            {trashFailed.failed.some(([, why]) => !NO_RETRY_WHY.some((w) => why.startsWith(w))) && (
+              <button onClick={() => doDelete(trashFailed.items, false)}>다시 시도</button>
+            )}
+            {trashFailed.failed.some(([, why]) => !why.startsWith(ODD_NAME_WHY)) && (
+              <button className="danger" onClick={() => doDelete(trashFailed.items, true)}>
+                영구 삭제…
+              </button>
+            )}
             <button autoFocus onClick={() => setTrashFailed(null)}>
               닫기
             </button>

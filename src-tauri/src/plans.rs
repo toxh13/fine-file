@@ -3662,7 +3662,10 @@ mod tests {
         drop(child);
         assert!(moved.is_err(), "the handle inside keeps the folder where it is");
         let exe = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(why, Some(format!("{TRASH_IN_USE} — {exe}: {}", held.display())));
+        // Others (an indexer, a scanner) may hold the folder too: only ours must be named.
+        let why = why.unwrap_or_default();
+        assert!(why.starts_with(TRASH_IN_USE) && why.contains(&exe), "{why}");
+        assert!(why.ends_with(&format!(": {}", held.display())), "{why}");
     }
 
     #[test]

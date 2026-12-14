@@ -97,8 +97,11 @@ pub(crate) fn shell_delete(owner: Option<HWND>, items: &[PathBuf], flags: FILEOP
 fn purge(owner: Option<usize>, paths: Vec<String>, flags: FILEOPERATION_FLAGS) -> TrashResult {
     let mut failed = Vec::new();
     let mut asked = Vec::new();
+    let mut missing = Vec::new();
     for p in paths {
         match shell_path(&p) {
+            // Gone before the shell was asked: not something this call deleted.
+            Ok(item) if is_gone(&item) => missing.push(p),
             Ok(item) => asked.push((p, item)),
             Err(why) => failed.push((p, why.to_string())),
         }
@@ -118,7 +121,12 @@ fn purge(owner: Option<usize>, paths: Vec<String>, flags: FILEOPERATION_FLAGS) -
         .join()
         .unwrap_or_else(|_| Err(NOT_DELETED.into()))
     };
-    outcome(asked, failed, shell)
+    TrashResult { missing, ..outcome(asked, failed, shell) }
+}
+
+/// Whether nothing is at `item`. A look that fails otherwise (no rights) does not count.
+pub(crate) fn is_gone(item: &Path) -> bool {
+    std::fs::symlink_metadata(win::verbatim(item)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Sorts what the shell was asked for (each path as given and as the shell got
@@ -128,17 +136,17 @@ fn purge(owner: Option<usize>, paths: Vec<String>, flags: FILEOPERATION_FLAGS) -
 fn outcome(asked: Vec<(String, PathBuf)>, mut failed: Vec<(String, String)>, shell: Result<(), String>) -> TrashResult {
     let mut moved = Vec::new();
     for (p, item) in asked {
-        if std::fs::symlink_metadata(win::verbatim(&item)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        if is_gone(&item) {
             moved.push(p);
         } else if shell.is_err() {
             failed.push((p, NOT_DELETED.to_string()));
         }
     }
-    TrashResult { moved, failed }
+    TrashResult { moved, failed, missing: Vec::new() }
 }
 
 /// Deletes items for good, after Windows has asked the user. `moved` in the
-/// answer holds the paths that are no longer there.
+/// answer holds the paths this call saw go, `missing` those gone before it.
 #[tauri::command]
 pub(crate) async fn delete_forever(
     window: tauri::WebviewWindow,
@@ -154,7 +162,7 @@ pub(crate) async fn delete_forever(
         // No FOF_NOCONFIRMATION: Windows asks first. No FOF_ALLOWUNDO: for good.
         let done = purge(Some(owner), paths, FOFX_SHOWELEVATIONPROMPT);
         let mut changed = HashSet::new();
-        for p in &done.moved {
+        for p in done.moved.iter().chain(&done.missing) {
             if let Some((d, s)) = drive_of(p).and_then(|d| shared.get(&d).map(|s| (d, s))) {
                 let mut ix = s.write().unwrap();
                 if let Some(n) = ix.find(p) {
@@ -291,6 +299,19 @@ mod tests {
         let done = outcome(asked(), Vec::new(), Ok(()));
         assert_eq!(done.moved, vec![text(&gone)]);
         assert!(done.failed.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Nothing is left to ask the shell for, so none is started.
+    #[test]
+    fn an_item_gone_beforehand_is_not_counted_as_deleted() {
+        let dir = temp("missing");
+        let gone = dir.join("gone");
+
+        let done = purge(None, vec![text(&gone)], QUIET);
+
+        assert_eq!(done.missing, vec![text(&gone)]);
+        assert!(done.moved.is_empty() && done.failed.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

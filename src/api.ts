@@ -58,6 +58,8 @@ export interface SearchResult {
 export interface TrashResult {
   moved: string[];
   failed: [string, string][];
+  /** Gone before anything was done (permanent delete only). */
+  missing: string[];
 }
 
 /** How a drive's index keeps up with changes on disk. "syncing": a quick sync (v0.7) runs. */
