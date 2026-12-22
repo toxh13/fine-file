@@ -3069,11 +3069,20 @@ fn relocation_target(root: &str) -> Option<(String, u64)> {
         .map(|d| (format!("{}\\", d.letter), d.free))
 }
 
+/// Folders of app data never suggested for another drive, nor anything in
+/// them: `Packages`, where Windows keeps Store apps' data (it moves such
+/// apps itself, in Settings), and `Temp`, which always has files in use.
+fn moves_badly(path: &str) -> bool {
+    let path = format!("{}\\", key(path));
+    [r"\appdata\local\packages\", r"\appdata\local\temp\"].iter().any(|f| path.contains(f))
+}
+
 /// "relocate": the biggest folders (RELOCATE_MIN and more) that may move as
 /// a whole, to the drive `target` with `free` bytes, as long as they fit
 /// with RELOCATE_MARGIN to spare. Windows' and installed programs' folders
-/// are left out; a folder that may not move as a whole (`whole` says so: a
-/// profile, a folder holding the app's data) is looked into instead.
+/// are left out, and what `moves_badly` names; a folder that may not move as
+/// a whole (`whole` says so: a profile, a folder holding the app's data) is
+/// looked into instead.
 fn relocate_steps(ix: &Index, top: u32, top_path: &str, target: &str, free: u64, whole: &dyn Fn(&str) -> bool) -> Vec<PlanStep> {
     let mut found: Vec<(String, u64)> = Vec::new();
     each_below(ix, top, top_path, |c, base, name| {
@@ -3084,6 +3093,9 @@ fn relocate_steps(ix: &Index, top: u32, top_path: &str, target: &str, free: u64,
         let path = format!("{base}\\{name}");
         let category = classify::category(&path, name, true);
         if category == "system" || category == "program" || classify::program_category(&path, name, true) == Some("system") {
+            return false;
+        }
+        if moves_badly(&path) {
             return false;
         }
         if whole(&path) {
@@ -4396,6 +4408,30 @@ mod tests {
         let tight = relocate_steps(&ix, ROOT, r"C:\", r"D:\", 18 * GB, &whole);
         let got: Vec<&str> = tight.iter().map(|s| s.from.as_str()).collect();
         assert_eq!(got, [r"C:\Users\me\Videos\raw"]);
+    }
+
+    #[test]
+    fn relocate_leaves_store_app_data_and_the_temp_folder_out() {
+        let now = 1_000_000 * DAY;
+        let ix = index_of(
+            &[
+                (r"Users\me\AppData\Local\Packages\App_x\LocalCache\big.bin", false, 15 * GB, 15 * GB, 10),
+                (r"Users\me\AppData\Local\Temp\build\big.bin", false, 11 * GB, 11 * GB, 10),
+                (r"Users\me\AppData\Local\JetBrains\caches.bin", false, 6 * GB, 6 * GB, 10),
+                // Folders of those names elsewhere are the user's own.
+                (r"Users\me\work\packages\big.bin", false, 7 * GB, 7 * GB, 10),
+            ],
+            now,
+        );
+        let whole = |p: &str| [r"c:\users", r"c:\users\me", r"c:\users\me\appdata", r"c:\users\me\appdata\local"].contains(&key(p).as_str());
+        let from = |top: &str| -> Vec<String> {
+            relocate_steps(&ix, ix.find(top).unwrap(), top, r"D:\", 100 * GB, &whole).into_iter().map(|s| s.from).collect()
+        };
+        assert_eq!(from(r"C:\Users\me"), [r"C:\Users\me\work", r"C:\Users\me\AppData\Local\JetBrains"]);
+        // Nor for a plan made in them.
+        for top in [r"C:\Users\me\AppData\Local\Packages", r"C:\Users\me\AppData\Local\Packages\App_x", r"C:\Users\me\AppData\Local\Temp"] {
+            assert_eq!(from(top), Vec::<String>::new(), "{top}");
+        }
     }
 
     #[test]
