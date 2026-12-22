@@ -77,7 +77,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_TEMPORARY, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_LIST_DIRECTORY, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, INVALID_FILE_ATTRIBUTES, READ_CONTROL, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
+    FILE_LIST_DIRECTORY, FILE_READ_DATA, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, INVALID_FILE_ATTRIBUTES, READ_CONTROL, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
     SYMBOLIC_LINK_FLAG_DIRECTORY, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -900,6 +900,10 @@ impl Run {
                                 Ok(file) => opened = Some(file),
                                 Err(e) => return self.give_up(src, meta, reason(&e)),
                             }
+                        } else if kind == Kind::File
+                            && let Err(e) = open_to_read(src, within)
+                        {
+                            return self.give_up(src, meta, reason(&e));
                         }
                         if let Err(why) = recycle(src, &target, &existing, self.settings.bin) {
                             return self.give_up(src, meta, why);
@@ -2528,6 +2532,34 @@ mod tests {
         assert_eq!((names(&src), names(&t.0.join("bin"))), (vec!["a.xlsx".to_string()], vec!["dst free.xlsx".to_string(), "dst same.txt".to_string()]));
         let in_the_way = reason(&io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32));
         assert_eq!((job.state.as_str(), job.errors), ("done", vec![(shown(sources[0]), in_the_way)]));
+    }
+
+    #[test]
+    fn a_copy_overwrites_nothing_with_what_it_cannot_read() {
+        for (op, settings) in [("copy", TEST), ("move", ACROSS)] {
+            let t = Temp::new("copy-in-use");
+            let (src, dst) = (t.dir("src"), t.dir("dst"));
+            let (from, into) = (src.join("m"), dst.join("m"));
+            for (dir, text) in [(&src, "new"), (&from, "new"), (&dst, "old"), (&into, "old")] {
+                fs::create_dir_all(dir).unwrap();
+                fs::write(dir.join("a.pst"), text).unwrap();
+                fs::write(dir.join("free.pst"), text).unwrap();
+            }
+            // Open as a program would that lets nobody else read it.
+            let alone = |p: &Path| fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap();
+            let open = [alone(&src.join("a.pst")), alone(&from.join("a.pst"))];
+            let sources = [src.join("a.pst"), src.join("free.pst"), from.clone()];
+            let sources: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
+            let (job, _) = run_with(op, &sources, &dst, &[("overwrite", true), ("overwrite", true)], settings, false);
+            drop(open);
+            for dir in [&dst, &into] {
+                assert_eq!(fs::read_to_string(dir.join("a.pst")).ok().as_deref(), Some("old"), "{op} {}", dir.display());
+                assert_eq!(fs::read_to_string(dir.join("free.pst")).unwrap(), "new", "{op}");
+            }
+            let in_the_way = reason(&io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32));
+            assert_eq!(job.errors, [src.join("a.pst"), from.join("a.pst")].map(|p| (shown(&p), in_the_way.clone())), "{op}");
+            assert_eq!((job.state.as_str(), job.done_items, job.done_bytes), ("done", job.total_items, job.total_bytes), "{op}");
+        }
     }
 
     #[test]
@@ -7673,6 +7705,15 @@ fn create_hard_link(link: &Path, existing: &File) -> io::Result<()> {
     }
     let same = unsafe { File::from_raw_handle(h as RawHandle) };
     set_name(&same, &name, FILE_LINK_INFORMATION)
+}
+
+/// Opens the file `src` (with `within`, in its held folder) to read what is in
+/// it: whether a copy of it can be made at all.
+fn open_to_read(src: &Path, within: Option<Within>) -> io::Result<File> {
+    match (within, src.file_name()) {
+        (Some(w), Some(name)) => open_child(w.folder, name, FILE_READ_DATA, false),
+        _ => open_itself(src, FILE_READ_DATA, false),
+    }
 }
 
 /// Opens the entry `src` with DELETE, to be moved on its volume
