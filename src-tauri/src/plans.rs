@@ -3811,19 +3811,19 @@ mod tests {
         let steps = vec![step(1, "rename", &a, Some(&t.path("a2.txt"))), step(2, "rename", &b, Some(&t.path("b2.txt")))];
         store.write(&PlanFile::new(plan("p-jam", &t.root(), "rules", steps))).unwrap();
         let plan_file = store.file("p-jam").unwrap();
-        // Right before step 1 a scanner holds the plan file (for longer than the run waits for it).
+        // Right before step 1 a scanner holds the plan file, and lets go only once the run has
+        // waited for longer than it does before it gives up on step 2, however slow the PC is.
         let held: Arc<Mutex<Option<File>>> = Arc::default();
         let hold = held.clone();
         let first = a.clone();
+        let waiting: Mutex<Option<Instant>> = Mutex::default();
         let events = Hooked(Sink::default(), move |p: &PlanProgress| {
             let mut slot = hold.lock().unwrap();
-            if p.current.as_deref() == Some(first.as_str()) && slot.is_none() {
+            let Some(current) = p.current.as_deref() else { return };
+            if current == first {
                 *slot = Some(OpenOptions::new().read(true).share_mode(0).open(&plan_file).unwrap());
-                let hold = hold.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(JOURNAL_PATIENCE * 2);
-                    hold.lock().unwrap().take();
-                });
+            } else if current.starts_with(JOURNAL_WAIT) && waiting.lock().unwrap().get_or_insert_with(Instant::now).elapsed() > JOURNAL_PATIENCE * 3 / 2 {
+                slot.take();
             }
         });
         let turn = begin(&store, "p-jam", Work::Execute).unwrap();
