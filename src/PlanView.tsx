@@ -727,8 +727,7 @@ function PlanCards({ plan, draft, totals }: { plan: Plan; draft: boolean; totals
   }
   const doneBytes = sumSize(totals.done);
   const doneFreed = sumSize(totals.done.filter((s) => FREES.has(s.action)));
-  const hasTrash = totals.sel.some((s) => s.action === "trash");
-  const hasReloc = totals.sel.some((s) => s.action === "relocate");
+  const has = (a: Action) => (draft ? totals.sel : totals.done).some((s) => s.action === a);
   return (
     <div className="plan-cards">
       {CARD_ORDER.filter((a) => by.has(a)).map((a) => {
@@ -757,13 +756,15 @@ function PlanCards({ plan, draft, totals }: { plan: Plan; draft: boolean; totals
         <span className="plan-card-label">{draft ? "예상 확보 용량" : "확보한 용량"}</span>
         <b className="plan-card-num">{formatSize(draft ? totals.freed : doneFreed)}</b>
         <span className="plan-card-sub">
-          {!draft
-            ? "휴지통으로 보낸 항목은 휴지통을 비워야 생겨요"
-            : hasTrash
+          {has("trash")
+            ? draft
               ? "휴지통을 비우면 생겨요"
-              : hasReloc
-                ? "다른 드라이브로 옮긴 만큼"
-                : "지우거나 옮기는 단계가 없어요"}
+              : "휴지통으로 보낸 항목은 휴지통을 비워야 생겨요"
+            : has("relocate")
+              ? "다른 드라이브로 옮긴 만큼"
+              : has("compress")
+                ? "압축으로 줄어드는 크기는 넣지 않았어요"
+                : "휴지통이나 다른 드라이브로 보내는 단계가 없어요"}
         </span>
       </div>
       {draft && totals.danger > 0 && (
