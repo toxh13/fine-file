@@ -3947,6 +3947,8 @@ mod tests {
         fs::write(&dup, b"the same content in both copieS").unwrap();
         let p = dedupe("p-dup-changed", vec![step(1, "trash", &dup, None)], vec![keep(1)]);
         assert_eq!(p.steps[0].error.as_deref(), Some(TWIN_CHANGED));
+        // Nothing failed; that it is still selected tells the window it was left alone at the run.
+        assert_eq!((p.state.as_str(), p.steps[0].state.as_str(), p.steps[0].selected), ("done", "skipped", true));
         fs::write(&dup, content).unwrap();
 
         // The copy that stays is gone: also when the draft is looked at again.

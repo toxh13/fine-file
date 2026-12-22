@@ -413,6 +413,19 @@ function groupSteps(steps: PlanStep[]): StepGroup[] {
 /** A step a run could not do, or one an undo could not put back: its error in the step list says why. */
 const troubled = (s: PlanStep) => s.state === "failed" || (s.state === "done" && !!s.error?.startsWith("되돌리지 못했어요"));
 
+/**
+ * What a run that failed nothing says. A chosen step can have been left alone with why (a duplicate
+ * changed since, a file that would not get smaller): one the check left out before is not chosen.
+ */
+function doneText(steps: PlanStep[]): string {
+  const left = steps.filter((s) => s.selected && s.state === "skipped" && s.error).length;
+  if (!left) return "고른 단계를 모두 실행했어요. 필요하면 되돌릴 수 있어요.";
+  const why = `고른 단계 중 ${left.toLocaleString()}개는 건너뛰었어요. 단계 목록에 이유가 있어요.`;
+  return steps.some((s) => s.state === "done")
+    ? `${why} 실행한 단계는 되돌릴 수 있어요.`
+    : `실행한 단계가 없어요. ${why}`;
+}
+
 /** Where the app's own lines start in an AI or MCP plan's summary (plans.rs adds them after the AI's text). */
 const APP_LINES = /(?:^|\n\n)(?=올바르지 않아서 뺀 단계 \d+개: |단계가 너무 많아서 앞의 \d+개만 남겼어요)/;
 
@@ -1192,7 +1205,7 @@ function OnePlan({ planId, onClose, onNavigate }: PlanViewProps) {
       (lastWork.current === null && plan.steps.some((s) => s.state === "undone" || !!s.error?.startsWith("되돌리지 못했어요")));
     switch (plan.state) {
       case "done":
-        return { text: "고른 단계를 모두 실행했어요. 필요하면 되돌릴 수 있어요." };
+        return { text: doneText(plan.steps) };
       case "partly":
         return undoing
           ? {
