@@ -2331,8 +2331,9 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
         select(next, ev.shiftKey ? "range" : "single");
       } else if (ev.key === "Enter") {
         if (onButton) return;
+        // After Esc or a Ctrl+click off, the arrows still go on from here, but nothing is chosen.
         const e = rows[focus];
-        if (e) {
+        if (e && selected.has(e.path)) {
           ev.preventDefault();
           activate(e);
         }
