@@ -16,11 +16,12 @@ export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   let v = bytes;
   let u = 0;
-  while (v >= 1024 && u < UNITS.length - 1) {
+  // From 1023.5 on it would round to 1024: that is 1.0 of the next unit.
+  while (v >= 1023.5 && u < UNITS.length - 1) {
     v /= 1024;
     u++;
   }
-  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${UNITS[u]}`;
+  return `${v >= 99.95 ? v.toFixed(0) : v.toFixed(1)} ${UNITS[u]}`;
 }
 
 export function filetimeToDate(ft: number): Date | null {
