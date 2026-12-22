@@ -698,14 +698,16 @@ export function pinDropAt(el: Element, y: number): PinDrop | null {
  * tab does not move too.
  */
 export function sideNavKeys(ev: React.KeyboardEvent<HTMLElement>) {
-  if (ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
-  // Plain Delete and F2 belong to the file list (trash, rename the selected file): never from
-  // anywhere in the sidebar. Inputs (the pinned-name box) keep them.
+  // Delete (Shift+Delete too), F2 and the menu key belong to the file list (delete, rename, the
+  // Windows menu of the selected file): never from anywhere in the sidebar. Inputs (the
+  // pinned-name box) keep them.
   const typing = ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement;
-  if ((ev.key === "Delete" || ev.key === "F2") && !typing) {
+  if ((ev.key === "Delete" || ev.key === "F2" || isMenuKey(ev)) && !typing) {
+    if (isMenuKey(ev)) ev.preventDefault();
     ev.stopPropagation();
     return;
   }
+  if (ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
   const t = ev.target as HTMLElement;
   if (!t.hasAttribute("data-side-nav")) return;
   const step = ev.key === "ArrowDown" ? 1 : ev.key === "ArrowUp" ? -1 : 0;
