@@ -177,7 +177,8 @@ function useThumb(e: Entry, visible: boolean): string | null | undefined {
 export function GridView(p: GridViewProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
-  const [size, setSize] = useState({ width: 800, height: 600 });
+  // Width 0 until measured (and in a hidden tab): how many tiles a row holds is not known then.
+  const [size, setSize] = useState({ width: 0, height: 0 });
   const renameAt = useMemo(
     () => (p.renaming === null ? -1 : p.entries.findIndex((e) => e.path === p.renaming)),
     [p.entries, p.renaming],
@@ -219,11 +220,12 @@ export function GridView(p: GridViewProps) {
   // Keep the focused tile visible when the focus moves to another item, not when a live
   // reload only moves the focused item to another place (as in FileTable).
   const focusPath = p.entries[p.focus]?.path ?? null;
+  const measured = size.width > 0;
   useEffect(() => {
-    if (focusPath === null || focusPath === revealed.current) return;
+    if (!measured || focusPath === null || focusPath === revealed.current) return;
     revealed.current = focusPath;
     reveal(p.focus);
-  }, [focusPath]);
+  }, [focusPath, measured]);
 
   // F2 on a selected tile that is scrolled away: bring it into view.
   useEffect(() => reveal(renameAt), [p.renaming]);
