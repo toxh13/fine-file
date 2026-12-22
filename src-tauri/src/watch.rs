@@ -1472,13 +1472,32 @@ impl Apply<'_> {
     }
 
     fn removed(&mut self, p: &str) {
-        // Back again already; its ADDED comes in this batch or the next one.
-        if matches!(self.look(p), Disk::Found(_)) {
-            return;
+        let known = self.ix.locate(p);
+        match (self.look(p), known) {
+            // Back again already.
+            (Disk::Found(meta), Some(n)) => self.replaced(p, n, meta),
+            (Disk::Found(_), None) if self.roots.contains(&p.to_ascii_lowercase()) => {}
+            (Disk::Found(_), None) => self.upsert(p),
+            (_, Some(n)) => self.drop_node(n),
+            (_, None) => self.unknown_gone(p),
         }
-        match self.ix.locate(p) {
-            Some(n) => self.drop_node(n),
-            None => self.unknown_gone(p),
+    }
+
+    /// The entry the index has at `p` was removed, and there is something at
+    /// `p` again. What the index has below a folder went with it, and a
+    /// rename may be all that is told of the new one, so what is there now is
+    /// taken in from the disk, whatever else is told.
+    fn replaced(&mut self, p: &str, n: u32, meta: Meta) {
+        if self.ix.nodes[n as usize].flags & FLAG_DIR == 0 {
+            self.upsert(p);
+        } else if !is_plain_dir(meta) {
+            // A file or a link now: what is seen below `p` is elsewhere.
+            self.drop_node(n);
+            self.upsert(p);
+        } else if !self.roots.contains(&p.to_ascii_lowercase()) {
+            // The walk replaces the old folder, which stays until then. (One
+            // walked for this batch takes its place there and then.)
+            self.walk_later(p);
         }
     }
 
@@ -2105,6 +2124,124 @@ mod tests {
         assert!(t.size(&ix, "a\\two.bin").is_none());
         assert_eq!(t.size(&ix, "tmp\\two.bin"), Some(20));
         assert_eq!(t.size(&ix, ""), Some(21));
+    }
+
+    /// Every live entry's path, size and flags, sorted.
+    fn listing(ix: &Index) -> Vec<(String, u64, u32)> {
+        let live = (0..ix.nodes.len() as u32).filter(|&i| ix.nodes[i as usize].flags & FLAG_DELETED == 0);
+        let mut out: Vec<_> = live.map(|i| (ix.path_of(i), ix.nodes[i as usize].size, ix.nodes[i as usize].flags)).collect();
+        out.sort();
+        out
+    }
+
+    /// Applies `events` to `before` cut into two batches at every place (the
+    /// disk being as it is after all of them): the index ends up as a scan
+    /// now would make it.
+    fn assert_every_cut_ends_right(t: &Tree, before: &Index, events: &[Change]) {
+        let want = listing(&t.index());
+        for cut in 0..=events.len() {
+            let mut ix = Index::load_from(&mut before.to_bytes().as_slice()).unwrap();
+            let mut noted = Noted::default();
+            let mut next = events[..cut].to_vec();
+            let mut rest = Some(events[cut..].to_vec());
+            let mut rounds = 0;
+            while !next.is_empty() || rest.is_some() {
+                let mut out = run_noting(&mut ix, next, &mut noted).later;
+                noted.age(rest.is_none());
+                out.extend(rest.take().unwrap_or_default());
+                next = out;
+                rounds += 1;
+                assert!(rounds < 6, "still changes to apply: {next:?}");
+            }
+            assert_eq!(listing(&ix), want, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn a_folder_replaced_by_another_shows_the_new_contents() {
+        use Change::*;
+        let t = Tree::new("replaced");
+        t.write("dist\\same.js", 10);
+        t.write("dist\\old\\gone.js", 100);
+        let before = t.index();
+        std::fs::remove_dir_all(t.root.join("dist")).unwrap();
+        t.write("dist.tmp\\same.js", 11);
+        t.write("dist.tmp\\new\\b.js", 20);
+        std::fs::rename(t.root.join("dist.tmp"), t.root.join("dist")).unwrap();
+        let events = [
+            Removed(t.path("dist\\same.js")),
+            Removed(t.path("dist\\old\\gone.js")),
+            Removed(t.path("dist\\old")),
+            Removed(t.path("dist")),
+            Added(t.path("dist.tmp")),
+            Added(t.path("dist.tmp\\same.js")),
+            Added(t.path("dist.tmp\\new")),
+            Added(t.path("dist.tmp\\new\\b.js")),
+            Renamed(t.path("dist.tmp"), t.path("dist")),
+        ];
+        assert_every_cut_ends_right(&t, &before, &events);
+        // Told of the removal alone: what is there now is taken in all the same.
+        let mut ix = Index::load_from(&mut before.to_bytes().as_slice()).unwrap();
+        settle(&mut ix, vec![Removed(t.path("dist"))]);
+        assert_eq!(listing(&ix), listing(&t.index()));
+        // The same for what the index did not have, and for a file.
+        t.write("dist\\same.js", 12);
+        let out = run(&mut ix, vec![Removed(t.path("dist\\same.js"))]);
+        assert!(out.later.is_empty());
+        let mut bare = Index::build(&t.drive, "walk", 0, Vec::new(), walk::ROOT_ID);
+        settle(&mut bare, vec![Removed(t.path("dist"))]);
+        for ix in [&ix, &bare] {
+            assert_eq!(listing(ix), listing(&t.index()));
+        }
+    }
+
+    #[test]
+    fn a_relocated_folder_put_back_where_its_junction_was_has_its_size() {
+        use Change::*;
+        let t = Tree::new("putback");
+        std::fs::create_dir_all(t.root.join("elsewhere")).unwrap();
+        crate::ops::create_junction(&t.root.join("p"), &t.root.join("elsewhere")).unwrap();
+        let before = t.index();
+        assert!(is_link(before.nodes[before.find(&t.path("p")).unwrap() as usize].flags));
+        // As the undo of "다른 드라이브로 옮기기" does it.
+        t.write(".p.ff-restoring\\a.bin", 70);
+        t.write(".p.ff-restoring\\sub\\b.bin", 7);
+        std::fs::remove_dir(t.root.join("p")).unwrap();
+        std::fs::rename(t.root.join(".p.ff-restoring"), t.root.join("p")).unwrap();
+        let events = [
+            Added(t.path(".p.ff-restoring")),
+            Added(t.path(".p.ff-restoring\\a.bin")),
+            Modified(t.path(".p.ff-restoring\\a.bin")),
+            Added(t.path(".p.ff-restoring\\sub")),
+            Added(t.path(".p.ff-restoring\\sub\\b.bin")),
+            Removed(t.path("p")),
+            Renamed(t.path(".p.ff-restoring"), t.path("p")),
+            Modified(t.path("p")),
+        ];
+        assert_every_cut_ends_right(&t, &before, &events);
+        let mut ix = before;
+        settle(&mut ix, events.to_vec());
+        let p = ix.nodes[ix.find(&t.path("p")).unwrap() as usize];
+        assert_eq!((p.size, p.files, p.flags & FLAG_REPARSE), (77, 2, 0));
+    }
+
+    #[test]
+    fn a_folder_replaced_by_a_junction_keeps_nothing_below_it() {
+        use Change::*;
+        let t = Tree::new("tolink");
+        t.write("x\\f.bin", 10);
+        t.write("moved\\f.bin", 10);
+        let before = t.index();
+        std::fs::remove_dir_all(t.root.join("x")).unwrap();
+        crate::ops::create_junction(&t.root.join("x"), &t.root.join("moved")).unwrap();
+        // `x\f.bin` is still there to see, through the junction.
+        let events = [Removed(t.path("x\\f.bin")), Removed(t.path("x")), Added(t.path("x"))];
+        assert_every_cut_ends_right(&t, &before, &events);
+        let mut ix = before;
+        settle(&mut ix, events.to_vec());
+        // Not even removed entries: a link without any is listed live (`indexed_listing`).
+        assert!(ix.children_of(ix.find(&t.path("x")).unwrap()).next().is_none());
+        assert_eq!(t.size(&ix, ""), Some(10));
     }
 
     #[test]
