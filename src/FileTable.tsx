@@ -85,6 +85,8 @@ interface Props {
   alias?: (entry: Entry) => string | null | undefined;
   /** The rows drawn now (from `first`, up to but not including `last`), scrolled into view or about to be. */
   onRange?: (first: number, last: number) => void;
+  /** Rows one PageUp or PageDown moves, called whenever it changes (pageStep). */
+  onPage?: (items: number) => void;
 }
 
 /**
@@ -166,6 +168,10 @@ export function FileTable(p: Props) {
   // What is in sight, for what is asked about the rows shown (the judge's 위험도).
   const onRange = p.onRange;
   useEffect(() => onRange?.(first, last), [onRange, first, last]);
+
+  const page = Math.max(1, Math.floor(height / ROW) - 1);
+  const onPage = p.onPage;
+  useEffect(() => onPage?.(page), [page, onPage]);
 
   return (
     <div className="table">

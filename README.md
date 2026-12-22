@@ -469,7 +469,7 @@ cargo test
 FF_DRIVE=D: cargo test --release real_ -- --ignored --nocapture
 ```
 
-GitHub Actions(`.github/workflows/ci.yml`)는 `main`에 푸시할 때와 풀 리퀘스트마다 Windows에서 `npm ci`, `npx tsc --noEmit`, `npx vite build`, `cargo test --release`, `cargo clippy --all-targets -- -D warnings`를 돌려요. 설치파일을 만들거나 릴리스하지 않아서 서명 키가 필요 없어요. Rust 버전은 `ci.yml`에 고정(지금 1.97.1)해 두어서, 새 Rust의 clippy가 더한 경고로 CI가 갑자기 깨지지 않아요. 올릴 때는 이 PC에서 `rustup update`를 하고 `cargo clippy --all-targets -- -D warnings`와 `cargo test`가 깨끗한지 본 뒤 `ci.yml`의 버전을 함께 바꿔요.
+GitHub Actions(`.github/workflows/ci.yml`)는 `main`에 푸시할 때와 풀 리퀘스트마다 Windows에서 `npm ci`, `npx tsc --noEmit`, `npm test`, `npx vite build`, `cargo test --release`, `cargo clippy --all-targets -- -D warnings`를 돌려요. 설치파일을 만들거나 릴리스하지 않아서 서명 키가 필요 없어요. Rust 버전은 `ci.yml`에 고정(지금 1.97.1)해 두어서, 새 Rust의 clippy가 더한 경고로 CI가 갑자기 깨지지 않아요. 올릴 때는 이 PC에서 `rustup update`를 하고 `cargo clippy --all-targets -- -D warnings`와 `cargo test`가 깨끗한지 본 뒤 `ci.yml`의 버전을 함께 바꿔요.
 
 ## 릴리스
 

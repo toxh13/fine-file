@@ -30,6 +30,8 @@ export interface GridViewProps {
   emptyText: string;
   /** Tiles per row, called whenever it changes, so the arrow keys can move by rows (gridStep). */
   onColumns?: (columns: number) => void;
+  /** Tiles one PageUp or PageDown moves, called whenever it changes (pageStep). */
+  onPage?: (items: number) => void;
   /** The pointer moved with the button held on a tile: drag the items out (see Explorer). */
   onDragOut?: (entry: Entry) => void;
   /** Folder tiles take dropped files (they carry data-path, which App's drop looks for). */
@@ -199,6 +201,10 @@ export function GridView(p: GridViewProps) {
 
   const onColumns = p.onColumns;
   useEffect(() => onColumns?.(columns), [columns, onColumns]);
+
+  const page = Math.max(1, Math.floor(size.height / TILE_H)) * columns;
+  const onPage = p.onPage;
+  useEffect(() => onPage?.(page), [page, onPage]);
 
   const reveal = (i: number) => {
     const el = scroller.current;

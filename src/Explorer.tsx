@@ -45,6 +45,7 @@ import { Dialog, Duplicates } from "./Duplicates";
 import { Hardlinks } from "./Hardlinks";
 import { FileTable, type ChangeCell, type Column, type RiskCell, type ScoreCell, type SortKey } from "./FileTable";
 import { GridView, gridStep } from "./GridView";
+import { findTyped, pageStep, typedKey } from "./listKeys";
 import { HELP_TIPS } from "./Help";
 import { MapView } from "./MapView";
 import { PlansInbox, PlanView } from "./PlanView";
@@ -141,6 +142,15 @@ const NO_RETRY_WHY = ["이 드라이브에는 휴지통이 없어서", "이 드�
 
 /** Where the list of plans is, for the toasts: under 정리 ▾, which a narrow window folds into "⋯". */
 const PLANS_AT = '툴바의 "정리 ▾ → 정리 계획 목록…"(창이 좁으면 "⋯" 안)';
+
+/** The key belongs to the box it went to: text typed into it, or a <select>'s own letters and arrows. */
+const boxKey = (t: HTMLElement) =>
+  t instanceof HTMLInputElement
+    ? t.type !== "checkbox"
+    : t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || t.isContentEditable;
+
+/** Letters typed one after another within this look for one name together. */
+const TYPED_MS = 1000;
 
 /** The focus is in a box being typed in (a rename, the search box, the address): a dialog opened now would take it away. */
 function typingNow(): boolean {
@@ -792,6 +802,8 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   const [treeFocus, setTreeFocus] = useState<{ e: Entry; sized: boolean } | null>(null);
   // Tiles per row in the icon view, so Up and Down move by a row.
   const [columns, setColumns] = useState(1);
+  // Items one PageUp or PageDown moves, in the list and the icons.
+  const [page, setPage] = useState(1);
   // The list's "변화" column, this tab's own switch, and the comparison it shows.
   const [diffOn, setDiffOn] = useState(false);
   const [diff, setDiff] = useState<Compared | null>(null);
@@ -2059,6 +2071,13 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     }
   };
 
+  // The list as it is when a delete answers: live changes, the user or another view may have come
+  // meanwhile. `shown`: as the list or the icons, which show the selection.
+  const listNow = useRef({ rows, selected, shown: false });
+  useLayoutEffect(() => {
+    listNow.current = { rows, selected, shown: !treeShown && !mapShown };
+  });
+
   // To the Recycle Bin, or with `forever` for good (Windows asks first).
   const doDelete = async (items: Entry[], forever: boolean) => {
     setConfirmTrash(null);
@@ -2070,14 +2089,13 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     trashLock.busy = true;
     setTrashFailed(null);
     try {
-      // Where the keyboard focus goes once the items are gone: the next row that stays,
-      // else the one before them (so ArrowDown carries on from here, not from the top).
+      // Where the selection and the keyboard focus go once the items are gone: the next row that
+      // stays, else the one before them (so ArrowDown carries on from here, not from the top).
       const gone = new Set(items.map((i) => i.path));
       const idx = rows.map((r, i) => (gone.has(r.path) ? i : -1)).filter((i) => i >= 0);
-      const next = idx.length
-        ? (rows.slice(idx[idx.length - 1] + 1).find((r) => !gone.has(r.path)) ??
-          rows.slice(0, idx[0]).reverse().find((r) => !gone.has(r.path)))
-        : undefined;
+      const staying = idx.length
+        ? [...rows.slice(idx[idx.length - 1] + 1), ...rows.slice(0, idx[0]).reverse()].filter((r) => !gone.has(r.path))
+        : [];
       const paths = items.map((i) => i.path);
       const r = await (forever ? api.deleteForever(paths) : api.trash(paths));
       if (r.moved.length) {
@@ -2088,12 +2106,23 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       const left = [...r.moved, ...r.missing];
       if (left.length) {
         const moved = new Set(left);
-        setSelected((s) => new Set([...s].filter((p) => !moved.has(p))));
+        // As the list is now: live changes may have taken the items' rows already (the selection
+        // and the focus still name them), and the row meant to be next too.
+        const now = listNow.current;
+        const there = new Set(now.rows.map((r) => r.path));
+        const next = staying.find((r) => there.has(r.path));
+        // Nothing chosen is left because it was deleted, not because the user let it go.
+        const land =
+          now.shown &&
+          left.some((p) => now.selected.has(p)) &&
+          !now.rows.some((r) => now.selected.has(r.path) && !moved.has(r.path));
+        if (next && land) setSelected(new Set([next.path]));
+        else setSelected((s) => new Set([...s].filter((p) => !moved.has(p))));
         setAiRes((res) => (res?.jev ? jevWithout(res, res.jev, left) : res));
         // Read focus as it is now: the user may have moved on while the delete ran.
         if (next) {
-          setFocusPath((f) => (f !== null && moved.has(f) ? next.path : f));
-          if (anchor.current !== null && moved.has(anchor.current)) anchor.current = next.path;
+          setFocusPath((f) => (land || (f !== null && moved.has(f)) ? next.path : f));
+          if (land || (anchor.current !== null && moved.has(anchor.current))) anchor.current = next.path;
         }
         onChanged(id, changesOf(left.map(parentOf), left));
       }
@@ -2284,12 +2313,23 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     else openMenu({ x: e.clientX, y: e.clientY });
   };
 
+  // What was typed to go to a name, and when its last key came. Another folder, search or view
+  // starts over.
+  const typed = useRef<{ text: string; at: number } | null>(null);
+  const shownKey = shownRes?.key;
+  useEffect(() => {
+    typed.current = null;
+  }, [path, view, aiMode, shownKey]);
+
   // Keyboard shortcuts, for the tab shown only.
   useEffect(() => {
     if (!active) return;
     const onKey = (ev: KeyboardEvent) => {
       const t = ev.target as HTMLElement;
-      const typing = t instanceof HTMLInputElement ? t.type !== "checkbox" : t.isContentEditable;
+      const typing = boxKey(t);
+      // Any key the list or a shortcut takes ends what was being typed.
+      const before = typed.current;
+      typed.current = null;
       // Ctrl+F: the box in 이름 mode; Ctrl+Shift+F: in AI mode (v0.10).
       if (ev.ctrlKey && !ev.altKey && isLetter(ev, "f")) {
         ev.preventDefault();
@@ -2371,12 +2411,21 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       // Only Tab can leave a button focused (mouse clicks blur it), so Enter there is the
       // button's own; moving through the rows takes the keyboard back.
       const onButton = t instanceof HTMLButtonElement;
+      const plain = !ev.ctrlKey && !ev.altKey && !ev.metaKey;
+      // The sidebar's own keys: it scrolls with them, and its letters are not for the list.
+      const inSidebar = t.closest(".sidebar") !== null;
+      const paged = plain && !inSidebar ? pageStep(ev.key, focus, rows.length, page) : null;
+      const letter = plain ? typedKey(ev) : null;
       // Icons: all four arrows, Up and Down by a row.
       const step = gridShown ? gridStep(ev.key, focus, rows.length, columns) : null;
       if (step !== null) {
         ev.preventDefault();
         if (onButton) t.blur();
         select(step, ev.shiftKey ? "range" : "single");
+      } else if (paged !== null) {
+        ev.preventDefault();
+        if (onButton) t.blur();
+        select(paged, ev.shiftKey ? "range" : "single");
       } else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
         ev.preventDefault();
         if (onButton) t.blur();
@@ -2408,12 +2457,26 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       } else if (ev.key === "Escape") {
         setSelected(new Set());
         setMenu(null);
+      } else if (letter) {
+        // A menu open, wherever the focus is: nothing behind it moves.
+        if (inSidebar || document.querySelector(".menu")) return;
+        const text = before && ev.timeStamp - before.at < TYPED_MS ? before.text : "";
+        // Space is a letter only within a name, and a focused button's or checkbox's own.
+        if (letter.key === " " && (!text || onButton || t instanceof HTMLInputElement)) return;
+        ev.preventDefault();
+        typed.current = { text: text + letter.key, at: ev.timeStamp };
+        const i = findTyped(rows.map((r) => r.name), focus, typed.current.text, letter.hangul);
+        if (i < 0) return;
+        if (onButton) t.blur();
+        select(i, "single");
+      } else {
+        // Not a key of the list: Shift on the way to "_", 한/영.
+        typed.current = before;
       }
     };
     // On Windows the browser opens its menu when the menu key comes up, not when it goes down.
     const onKeyUp = (ev: KeyboardEvent) => {
-      const t = ev.target as HTMLElement;
-      const typing = t instanceof HTMLInputElement ? t.type !== "checkbox" : t.isContentEditable;
+      const typing = boxKey(ev.target as HTMLElement);
       if (ev.key === "ContextMenu" && !typing && !confirmTrash && !trashFailed && !dialog) ev.preventDefault();
     };
     window.addEventListener("keydown", onKey);
@@ -3473,6 +3536,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
               sized={!!fresh?.indexed}
               emptyText={emptyText}
               onColumns={setColumns}
+              onPage={setPage}
               onDragOut={readOnly ? undefined : (e) => dragItems(e, false)}
               dropFolders={!readOnly}
             />
@@ -3511,6 +3575,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
               riskEngine={judge}
               riskRemote={judgeAway}
               onRange={riskShown ? onRange : undefined}
+              onPage={setPage}
               score={jevRes ? scoreCell : undefined}
               alias={jevRes ? aliasOf : undefined}
             />
