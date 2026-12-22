@@ -410,10 +410,15 @@ fn listed_name(name: &str) -> String {
     out
 }
 
-/// An answer for the UI: line breaks kept, other control characters dropped, at most 6000 characters.
+const ANSWER_CUT: &str = "(답이 길어서 여기까지만 보여 드려요)";
+
+/// An answer for the UI: line breaks and tabs kept (Markdown needs both),
+/// other control characters dropped, at most 6000 characters (and said so when cut).
 fn clean_answer(s: &str) -> String {
-    let kept: String = s.trim().chars().filter(|&c| c == '\n' || !c.is_control()).take(6000).collect();
-    kept.trim_end().to_string()
+    let mut chars = s.trim().chars().filter(|&c| matches!(c, '\n' | '\t') || !c.is_control());
+    let kept: String = chars.by_ref().take(6000).collect();
+    let kept = kept.trim_end();
+    if chars.next().is_some() { format!("{kept}\n\n{ANSWER_CUT}") } else { kept.to_string() }
 }
 
 pub(crate) fn human(bytes: u64) -> String {
@@ -3656,6 +3661,14 @@ mod tests {
             "abcdefgh12345678",
             key
         ]);
+    }
+
+    #[test]
+    fn explanations_keep_their_tabs_and_say_when_cut() {
+        // Markdown: a tab parts a number from its text, and indents a list or code.
+        assert_eq!(clean_answer(" 1.\t가\r\n\t- 나\u{7}\n"), "1.\t가\n\t- 나");
+        assert_eq!(clean_answer(&"가".repeat(6000)), "가".repeat(6000));
+        assert_eq!(clean_answer(&"가".repeat(6001)), format!("{}\n\n{ANSWER_CUT}", "가".repeat(6000)));
     }
 
     #[test]
