@@ -192,6 +192,7 @@ const LINK_NOT =
 const UNLINK_AT = '정리 ▾ → "하드 링크 찾기·풀기…"';
 
 const WINDOWS_REASON = "Windows 폴더 안 파일이라 합치지 않아요";
+const HAS_NAMES = "이 파일에는 다른 이름(하드 링크)도 있어서 합쳐도 공간이 생기지 않아요";
 const OTHER_DRIVE = "남길 파일과 드라이브가 달라서 합치지 않아요";
 /** An older backend that does not say what may be linked: nothing is. */
 const NO_RULE = "합쳐도 되는지 알 수 없어서 합치지 않아요";
@@ -435,6 +436,11 @@ function linkPlanOf(groups: DupGroup[], selected: Set<string>, drawn: number, o:
       const why = linkRefusal(f, o.programs);
       if (why !== null) {
         leave(why);
+        continue;
+      }
+      // The backend turns it down too (LINK_HAS_NAMES).
+      if (f.links > 1) {
+        leave(HAS_NAMES);
         continue;
       }
       if (driveKey(f.path) !== driveKey(keep.path)) {
