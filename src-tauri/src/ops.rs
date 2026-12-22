@@ -166,6 +166,7 @@ const NO_PARTIAL_NAME: &str = "복사하는 동안 쓸 임시 이름을 고를 �
 const TURNED_LINK: &str = "목록을 읽은 뒤에 링크로 바뀐 폴더라서 들어가지 않았어요";
 /// What a path to an entry leads to is not the entry its folder holds (a folder on the way set as a mount point).
 const ENTRY_CHANGED: &str = "목록을 읽은 뒤에 다른 파일로 바뀌어서 복사하지 않았어요";
+const ENTRY_MOVED: &str = "목록을 읽은 뒤에 다른 항목으로 바뀌어서 옮기지 않았어요";
 const NO_SECURITY_COPY: &str = "권한 설정을 그대로 옮기지 못했어요";
 
 #[derive(Serialize, Clone)]
@@ -675,7 +676,10 @@ struct Within<'a> {
     /// The folder, held open (`put_dir`).
     folder: &'a File,
     /// The entry itself (a link as the link), with READ_CONTROL for a copy
-    /// that keeps its permissions and DELETE for a move within the volume.
+    /// that keeps its permissions. Never with DELETE: a folder to merge is
+    /// opened again and held (`put_dir`), which a handle with DELETE keeps
+    /// from being done. A move within the volume opens it for that when it
+    /// renames it (`rename_child`).
     entry: &'a File,
 }
 
@@ -923,9 +927,9 @@ impl Run {
     fn put(&mut self, src: &Path, meta: &Metadata, kind: Kind, target: &Path, merge: bool, within: Option<Within>) -> Result<Option<bool>, Stop> {
         if self.is_move && !self.deep && !merge {
             // The very entry its folder holds, through its handle, where there is one.
-            let renamed = match within {
-                Some(w) => rename_open(w.entry, target),
-                None => rename_entry(src, target),
+            let renamed = match (within, src.file_name()) {
+                (Some(w), Some(name)) => rename_child(w, name, target),
+                _ => rename_entry(src, target),
             };
             match renamed {
                 Ok(()) => {
@@ -1105,9 +1109,8 @@ impl Run {
                 None
             }
             Ok((held, names)) => {
-                // Each entry with what it is dealt with by: its permissions read (a copy that
-                // keeps them), renamed (a move within the volume).
-                let rights = if self.keep_security { READ_CONTROL } else { 0 } | if self.is_move && !self.deep { DELETE } else { 0 };
+                // Its permissions are read by a copy that keeps them.
+                let rights = if self.keep_security { READ_CONTROL } else { 0 };
                 for (name, listed_dir) in names {
                     // Not a listing's path, which has its `\\?\`: paths are shown as they were given.
                     let child_src = src.join(&name);
@@ -2332,6 +2335,41 @@ mod tests {
         // The skipped file stays, and so does its folder.
         assert_eq!(names(&from), ["x.txt"]);
         assert_eq!(job.done_items, job.total_items);
+    }
+
+    #[test]
+    fn moving_onto_a_folder_merges_the_folders_in_it_too() {
+        for settings in [TEST, ACROSS] {
+            let t = Temp::new("merge-deep");
+            let (src, dst) = (t.dir("src"), t.dir("dst"));
+            let (from, into) = (src.join("m"), dst.join("m"));
+            fs::create_dir_all(from.join("sub").join("deep")).unwrap();
+            fs::create_dir_all(into.join("sub").join("deep")).unwrap();
+            fs::write(from.join("sub").join("x.txt"), "x").unwrap();
+            fs::write(from.join("sub").join("deep").join("y.txt"), "y").unwrap();
+            fs::write(into.join("sub").join("other.txt"), "other").unwrap();
+            // While a folder is gone through, nobody can take it away: not the merged ones either.
+            let (at, sub, tried) = (from.join("sub").join("deep").join("y.txt"), from.join("sub"), Arc::new(Mutex::new(Vec::new())));
+            let seen = tried.clone();
+            let hook = move |job: &JobInfo| {
+                if job.current.as_deref() == Some(&*at.to_string_lossy()) && seen.lock().unwrap().is_empty() {
+                    let mut seen = seen.lock().unwrap();
+                    for folder in [sub.join("deep"), sub.clone()] {
+                        seen.push(fs::rename(&folder, folder.with_file_name("elsewhere")).is_ok());
+                    }
+                }
+            };
+            let answers = Mutex::new(VecDeque::from([("overwrite", true)]));
+            let sink = Sink { answers, on_progress: Some(Arc::new(hook)), ..Sink::default() };
+            let job = wait(start("move", vec![shown(&from)], shown(&dst), sink, settings).unwrap());
+            assert_eq!((job.state.as_str(), job.errors.as_slice()), ("done", &[][..]));
+            assert_eq!(fs::read_to_string(into.join("sub").join("x.txt")).unwrap(), "x");
+            assert_eq!(fs::read_to_string(into.join("sub").join("deep").join("y.txt")).unwrap(), "y");
+            assert_eq!(fs::read_to_string(into.join("sub").join("other.txt")).unwrap(), "other");
+            assert!(gone(&from), "nothing stayed, so the folder went");
+            assert_eq!(job.done_items, job.total_items);
+            assert_eq!(*tried.lock().unwrap(), [false, false]);
+        }
     }
 
     #[test]
@@ -7453,6 +7491,18 @@ fn create_hard_link(link: &Path, existing: &File) -> io::Result<()> {
     }
     let same = unsafe { File::from_raw_handle(h as RawHandle) };
     set_name(&same, &name, FILE_LINK_INFORMATION)
+}
+
+/// Moves the entry `within`, called `name` in its held folder, to `target` on
+/// its volume, never over anything (`rename_open`): opened in that folder with
+/// DELETE for just that, and only if it is the entry it was.
+fn rename_child(within: Within, name: &OsStr, target: &Path) -> io::Result<()> {
+    let file = open_child(within.folder, name, DELETE, false)?;
+    let key = |f: &File| dups::facts(f).and_then(|f| f.key);
+    if key(&file) != key(within.entry) {
+        return Err(io::Error::other(ENTRY_MOVED));
+    }
+    rename_open(&file, target)
 }
 
 /// Moves the entry open as `file` (with DELETE) to `target`, on its volume,
