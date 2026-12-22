@@ -98,6 +98,18 @@ pub fn program_category(path: &str, name: &str, is_dir: bool) -> Option<&'static
     (is_program(dirs) || app_data).then_some("program")
 }
 
+/// Whether an item is in the cache rule of `category` only for the name of a
+/// Store app's `Packages\<app>\LocalCache`, which holds the app's data (what
+/// is a cache or temporary in there by another name is still one). Cleanup
+/// plans leave such an item alone.
+pub(crate) fn store_app_data(path: &str, name: &str, is_dir: bool) -> bool {
+    let all = parts(path, name);
+    let name = all.last().map(String::as_str).unwrap_or_default();
+    let dirs = if is_dir { &all[..] } else { &all[..all.len().saturating_sub(1)] };
+    let ext = if is_dir { "" } else { extension(name) };
+    (0..dirs.len()).any(|i| is_store_data(dirs, i)) && !is_cache_but_store_data(dirs, ext)
+}
+
 /// The parts of `path` below its drive (`C:`) or share (`\\server\share`), in
 /// lower case, ending with the item's own name. `\\?\` paths work too.
 fn parts(path: &str, name: &str) -> Vec<String> {
@@ -291,6 +303,16 @@ fn is_cache_dir(d: &str) -> bool {
     matches!(d, "temp" | "tmp" | "임시" | "temporary internet files" | "crashdumps" | "crashpad" | "huggingface")
         || d.contains("cache")
         || d.contains("캐시")
+}
+
+/// `dirs[i]` is `Packages\<app>\LocalCache`, where a Store app keeps its app data.
+fn is_store_data(dirs: &[String], i: usize) -> bool {
+    dirs[i] == "localcache" && i >= 2 && dirs[i - 2] == "packages"
+}
+
+/// `is_cache`, without a Store app's app data.
+fn is_cache_but_store_data(dirs: &[String], ext: &str) -> bool {
+    is_temp_ext(ext) || dirs.iter().enumerate().any(|(i, d)| is_cache_dir(d) && !is_store_data(dirs, i))
 }
 
 // ---- game ---------------------------------------------------------------------
@@ -576,9 +598,7 @@ pub(crate) fn link_place(path: &str, name: &str) -> LinkPlace {
     if is_dev(dirs, ext) || dirs.iter().any(|d| DEV_ROOTS.contains(&d.as_str())) {
         return LinkPlace::Dev;
     }
-    // `Packages\<app>\LocalCache` is where a Store app keeps its app data.
-    let cache = |(i, d): (usize, &String)| is_cache_dir(d) && !(d == "localcache" && i >= 2 && dirs[i - 2] == "packages");
-    if is_temp_ext(ext) || dirs.iter().enumerate().any(cache) {
+    if is_cache_but_store_data(dirs, ext) {
         return LinkPlace::Cache;
     }
     if dirs.iter().any(|d| is_backup_dir(d)) {

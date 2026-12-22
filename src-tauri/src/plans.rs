@@ -706,7 +706,11 @@ fn check(ctx: &Ctx, root: &str, step: &PlanStep, made: Option<&Made>) -> Result<
             Ok(Some((to, is_dir)))
         }
         "trash" => {
-            let (_, at) = check_source(ctx, &root, &from, "trash", made)?;
+            let (is_dir, at) = check_source(ctx, &root, &from, "trash", made)?;
+            // Asked here and not in `place_refusal`: what went before may still come back.
+            if [&from, &at].iter().any(|p| classify::store_app_data(p, name_of(p), is_dir)) {
+                return Err(PROGRAM_ITEM.into());
+            }
             // What an earlier step of a draft makes is not there yet to ask about.
             if made.and_then(|m| m.get(&from)).is_none() {
                 recycle_refusal(&at, None)?;
@@ -2801,7 +2805,10 @@ fn cleanup_steps(ix: &Index, top: u32, top_path: &str, now: i64) -> Vec<PlanStep
     let age = |modified: i64| (now - modified).max(0);
     // Each item of a temp folder (never the folder itself, which programs expect to be there).
     let offer_temp = |steps: &mut Vec<PlanStep>, folder: u32, folder_path: &str| {
-        let by_programs = folder_path.to_lowercase().split('\\').any(|d| d == "appdata");
+        let within = |f: &dyn Fn(&str) -> bool| folder_path.split('\\').any(f);
+        let by_programs = within(&|d| d.eq_ignore_ascii_case("appdata"));
+        // A plan for a cache folder itself comes here too: what is in one is a cache, not left over.
+        let temp = within(&|d| is_temp_root(d) || d.eq_ignore_ascii_case("crashdumps"));
         for c in ix.children_of(folder) {
             let n = &ix.nodes[c as usize];
             let name = ix.name(c);
@@ -2809,8 +2816,10 @@ fn cleanup_steps(ix: &Index, top: u32, top_path: &str, now: i64) -> Vec<PlanStep
                 continue;
             }
             let recent = age(n.modified) < RECENT;
-            let risk = if by_programs && !recent { "safe" } else { "caution" };
-            let mut reason = if by_programs {
+            let risk = if temp && by_programs && !recent { "safe" } else { "caution" };
+            let mut reason = if !temp {
+                "캐시 폴더에 있는 항목이에요. 지워도 프로그램이 다시 만들어요 (처음 열 때 조금 느릴 수 있어요).".to_string()
+            } else if by_programs {
                 "임시 폴더에 남은 항목이에요. 프로그램이 필요하면 다시 만들어요.".to_string()
             } else {
                 "이름이 임시(temp, tmp) 폴더라서 골랐어요. 직접 만든 폴더라면 안을 확인해 주세요.".to_string()
@@ -2822,7 +2831,8 @@ fn cleanup_steps(ix: &Index, top: u32, top_path: &str, now: i64) -> Vec<PlanStep
         }
     };
     let top_name = name_of(top_path);
-    if top != ROOT && classify::category(top_path, top_name, true) == "cache" {
+    let is_cache = |path: &str, name: &str| classify::category(path, name, true) == "cache" && !classify::store_app_data(path, name, true);
+    if top != ROOT && is_cache(top_path, top_name) {
         offer_temp(&mut steps, top, top_path);
         return steps;
     }
@@ -2839,7 +2849,7 @@ fn cleanup_steps(ix: &Index, top: u32, top_path: &str, now: i64) -> Vec<PlanStep
             if base.len() == 2 && classify::program_category(&path(), name, true) == Some("system") {
                 return false;
             }
-            if might_be_cache(name) && classify::category(&path(), name, true) == "cache" {
+            if might_be_cache(name) && is_cache(&path(), name) {
                 let path = path();
                 let lower = name.to_lowercase();
                 if KEPT_CACHES.contains(&lower.as_str()) {
@@ -4169,6 +4179,56 @@ mod tests {
         // Windows' own temp folder is Windows': a plan for the drive leaves it out.
         let all = cleanup_steps(&ix, ROOT, r"C:\", now);
         assert!(all.iter().all(|s| !s.from.starts_with(r"C:\Windows")));
+    }
+
+    #[test]
+    fn cleanup_leaves_a_store_apps_data_alone() {
+        let now = 1_000_000 * DAY;
+        let ix = index_of(
+            &[
+                (r"Users\me\AppData\Local\Packages\App_x\LocalCache\Roaming\App\db.sqlite", false, 5 * MB, 5 * MB, 3),
+                (r"Users\me\AppData\Local\Packages\App_x\LocalCache\Local\Temp\old.bin", false, 4 * MB, 4 * MB, 3),
+                (r"Users\me\AppData\Local\Packages\App_x\LocalCache\Roaming\App\GPUCache\data_0", false, 3 * MB, 3 * MB, 3),
+                (r"Users\me\AppData\Local\Packages\App_x\LocalCache\Roaming\App\x.tmp", false, 2 * MB, 2 * MB, 3),
+            ],
+            now,
+        );
+        let app = r"C:\Users\me\AppData\Local\Packages\App_x";
+        // `LocalCache` is a cache by its name only; what is a cache or temp in it still is one.
+        let want = [
+            (format!(r"{app}\LocalCache\Local\Temp\old.bin"), "safe", true),
+            (format!(r"{app}\LocalCache\Roaming\App\GPUCache"), "caution", false),
+            (format!(r"{app}\LocalCache\Roaming\App\x.tmp"), "safe", true),
+        ];
+        let want: Vec<_> = want.iter().map(|(p, r, s)| (p.as_str(), *r, *s)).collect();
+        for top in [r"C:\Users\me".to_string(), format!(r"{app}\LocalCache")] {
+            let steps = cleanup_steps(&ix, ix.find(&top).unwrap(), &top, now);
+            assert_eq!(froms(&steps), want, "from {top}");
+        }
+        let roaming = format!(r"{app}\LocalCache\Roaming");
+        let steps = cleanup_steps(&ix, ix.find(&roaming).unwrap(), &roaming, now);
+        assert_eq!(froms(&steps), want[1..], "from {roaming}");
+        // No plan may take it, whoever made it; what went before may still come back.
+        let t = Temp::new("store-app");
+        let data = r"AppData\Local\Packages\App_x\LocalCache";
+        fs::create_dir_all(t.path(&format!(r"{data}\Roaming\App"))).unwrap();
+        for item in [data.to_string(), format!(r"{data}\Roaming")] {
+            let item = t.path(&item);
+            let why = check(&Ctx::now(), &t.root(), &step(1, "trash", &item, None), None);
+            assert_eq!(why.unwrap_err(), PROGRAM_ITEM, "{item}");
+            let undo = Inverse::Restore { path: item.clone(), real: item.clone(), deleted_from: 0, deleted_to: 0, is_dir: None };
+            assert_eq!(check_undo(&Ctx::now(), &t.root(), "trash", &undo), Ok(()), "{item}");
+        }
+    }
+
+    #[test]
+    fn a_plan_for_a_cache_folder_calls_what_is_in_it_caution() {
+        let now = 1_000_000 * DAY;
+        let ix = index_of(&[(r"Users\me\AppData\Local\App\Cache\data_1", false, 5 * MB, 5 * MB, 3)], now);
+        let top = r"C:\Users\me\AppData\Local\App\Cache";
+        let steps = cleanup_steps(&ix, ix.find(top).unwrap(), top, now);
+        assert_eq!(froms(&steps), [(r"C:\Users\me\AppData\Local\App\Cache\data_1", "caution", false)]);
+        assert!(steps[0].reason.contains("캐시"), "{}", steps[0].reason);
     }
 
     #[test]
