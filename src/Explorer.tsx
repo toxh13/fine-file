@@ -3707,26 +3707,24 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
         </div>
       )}
 
-      {confirmTrash && (
-        <div className="modal-bg" onClick={() => setConfirmTrash(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>휴지통으로 옮길까요?</h3>
-            <p>
-              {confirmTrash.length === 1 ? shown(confirmTrash[0].name) : `${confirmTrash.length.toLocaleString()}개 항목`} ·{" "}
-              {formatSize(confirmTrash.reduce((s, e) => s + e.size, 0))}
-            </p>
-            <p className="muted">
-              휴지통에서 언제든 되돌릴 수 있어요. 휴지통에 넣을 수 없는 항목(USB·네트워크 드라이브, 휴지통보다 큰
-              항목)은 지우지 않고 알려 드려요.
-            </p>
-            <div className="actions">
-              <button onClick={() => setConfirmTrash(null)}>취소</button>
-              <button className="primary danger" autoFocus onClick={() => doDelete(confirmTrash, false)}>
-                휴지통으로 이동
-              </button>
-            </div>
+      {confirmTrash && active && (
+        <Dialog title="휴지통으로 옮길까요?" onClose={() => setConfirmTrash(null)} onBackdrop={() => setConfirmTrash(null)}>
+          <h3>휴지통으로 옮길까요?</h3>
+          <p>
+            {confirmTrash.length === 1 ? shown(confirmTrash[0].name) : `${confirmTrash.length.toLocaleString()}개 항목`} ·{" "}
+            {formatSize(confirmTrash.reduce((s, e) => s + e.size, 0))}
+          </p>
+          <p className="muted">
+            휴지통에서 언제든 되돌릴 수 있어요. 휴지통에 넣을 수 없는 항목(USB·네트워크 드라이브, 휴지통보다 큰
+            항목)은 지우지 않고 알려 드려요.
+          </p>
+          <div className="actions">
+            <button onClick={() => setConfirmTrash(null)}>취소</button>
+            <button className="primary danger" autoFocus onClick={() => doDelete(confirmTrash, false)}>
+              휴지통으로 이동
+            </button>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* In the tab shown only (a hidden dialog would still take the keys), after any other dialog. */}
