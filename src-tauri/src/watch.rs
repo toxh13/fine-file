@@ -42,15 +42,15 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     HCMNOTIFICATION,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_NOTIFY_ENUM_DIR, ERROR_OPERATION_ABORTED, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, SetLastError, ERROR_NOTIFY_ENUM_DIR, ERROR_OPERATION_ABORTED, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, ReadDirectoryChangesW, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED,
-    FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
+    CreateFileW, GetCompressedFileSizeW, ReadDirectoryChangesW, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED,
+    FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_SPARSE_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
     FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
     FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING,
+    INVALID_FILE_SIZE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Threading::{
@@ -95,6 +95,9 @@ const CANCEL_BURST: Duration = Duration::from_secs(1);
 const MAX_HELD: usize = 200_000;
 /// Paths kept at most for a rename that may still come (`Noted`).
 const MAX_NOTED: usize = MAX_HELD;
+/// A file no larger than this that takes up nothing on disk is in the MFT
+/// itself (a record is 1 or 4 KiB).
+const IN_MFT: u64 = 4096;
 /// Changes applied under one write lock at most. The rest follow straight
 /// away, each part under a lock of its own, so commands reading the drive
 /// get in between (a rescan can hand over MAX_HELD changes at once).
@@ -1050,7 +1053,9 @@ fn stat(path: &str, unit: u64) -> Disk {
             let tag = walk::folder_tag(attrs, m.file_type().is_symlink(), || path.into());
             let flags = walk::flags_of(attrs, tag);
             let size = if flags & FLAG_DIR != 0 { 0 } else { m.file_size() };
-            Disk::Found(Meta { flags, size, alloc: alloc_of(size, unit), modified: m.last_write_time() as i64 })
+            let packed = unit != 0 && flags & FLAG_DIR == 0 && attrs & (FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE) != 0;
+            let used = if packed { on_disk(path).unwrap_or(size) } else { size };
+            Disk::Found(Meta { flags, size, alloc: alloc_of(used, unit), modified: m.last_write_time() as i64 })
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Disk::Missing,
         Err(_) => Disk::Unknown,
@@ -1059,6 +1064,19 @@ fn stat(path: &str, unit: u64) -> Disk {
 
 fn alloc_of(size: u64, unit: u64) -> u64 {
     if unit == 0 { size } else { size.div_ceil(unit).saturating_mul(unit) }
+}
+
+/// Bytes a file takes up on disk when it is compressed or sparse; its size
+/// for any other.
+fn on_disk(path: &str) -> Option<u64> {
+    let wide = win::wide_path(Path::new(path));
+    let mut high = 0;
+    unsafe { SetLastError(0) };
+    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+    if low == INVALID_FILE_SIZE && unsafe { GetLastError() } != 0 {
+        return None;
+    }
+    Some((high as u64) << 32 | low as u64)
 }
 
 /// A folder that holds its own contents (a plain one, or a cloud-files
@@ -1468,6 +1486,26 @@ impl Apply<'_> {
         Some(n)
     }
 
+    /// `meta` of the file at `p`, node `n`, with what it takes up on disk:
+    /// `stat` rounds the size up unless the attributes tell of less, while
+    /// the scan of an MFT knew better (packed by `compact /exe`, more set
+    /// aside, or kept in the MFT itself), which holds until it is written to.
+    fn measured(&self, n: u32, p: &str, meta: Meta) -> Meta {
+        let old = self.ix.nodes[n as usize];
+        let written = (old.size, old.modified) != (meta.size, meta.modified);
+        if self.unit == 0 || meta.flags & FLAG_DIR != 0 || written || old.alloc == meta.alloc || meta.alloc < meta.size {
+            return meta;
+        }
+        let in_mft = old.alloc == 0 && old.size <= IN_MFT;
+        let alloc = if old.alloc < old.size && !in_mft {
+            // Packed so far; it may have been unpacked, which keeps its time.
+            on_disk(p).map_or(old.alloc, |b| alloc_of(b, self.unit))
+        } else {
+            old.alloc
+        };
+        Meta { alloc, ..meta }
+    }
+
     /// Brings the entry at `p` in line with the disk: updates it, or adds it
     /// when the index does not have it yet.
     fn upsert(&mut self, p: &str) {
@@ -1479,7 +1517,7 @@ impl Apply<'_> {
             Some(n) if (self.ix.nodes[n as usize].flags ^ meta.flags) & FLAG_DIR == 0 => {
                 let before = self.ix.nodes[n as usize];
                 let renamed = self.ix.name(n) != name && self.ix.rename(n, name);
-                if self.ix.update(n, meta) || renamed {
+                if self.ix.update(n, self.measured(n, p, meta)) || renamed {
                     let after = self.ix.nodes[n as usize];
                     if (after.size, after.alloc) != (before.size, before.alloc) {
                         self.touch_up(parent);
@@ -1674,7 +1712,7 @@ impl Apply<'_> {
         // Saving by rename brings a new size along.
         match self.look(new) {
             Disk::Found(meta) if (self.ix.nodes[n as usize].flags ^ meta.flags) & FLAG_DIR == 0 => {
-                self.ix.update(n, meta);
+                self.ix.update(n, self.measured(n, new, meta));
             }
             Disk::Found(_) => {
                 self.drop_node(n);
@@ -1948,6 +1986,69 @@ mod tests {
     fn run_noting(ix: &mut Index, changes: Vec<Change>, noted: &mut Noted) -> Applied {
         let prep = prepare(&changes, 0);
         apply(ix, &changes, prep, 0, noted)
+    }
+
+    /// As with an index the MFT gave, which has what files take up on disk.
+    #[test]
+    fn a_packed_file_keeps_its_size_on_disk() {
+        use Change::*;
+        const UNIT: u64 = 4096;
+        const SIZE: u64 = 1 << 20;
+        let t = Tree::new("packed");
+        let apply = |ix: &mut Index, c: Change| {
+            let changes = vec![c];
+            let prep = prepare(&changes, UNIT);
+            super::apply(ix, &changes, prep, UNIT, &mut Noted::default());
+        };
+        let alloc = |ix: &Index, p: &str| ix.nodes[ix.find(&t.path(p)).unwrap() as usize].alloc;
+        let compact = |how: &[&str], p: &str| {
+            let out = std::process::Command::new("compact").args(how).arg(t.root.join(p)).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        for (p, len) in [("wof.txt", SIZE), ("ntfs.txt", SIZE), ("plain.txt", 10), ("tiny.txt", 10)] {
+            std::fs::write(t.root.join(p), vec![b'a'; len as usize]).unwrap();
+        }
+        compact(&["/c", "/exe:xpress4k"], "wof.txt");
+        let mut ix = t.index();
+        // What a scan of the MFT would give: `plain.txt` has more set aside than it uses, `tiny.txt` is in the MFT itself.
+        for (p, bytes) in [("wof.txt", 8 * UNIT), ("ntfs.txt", 256 * UNIT), ("plain.txt", 16 * UNIT), ("tiny.txt", 0)] {
+            let n = ix.find(&t.path(p)).unwrap();
+            ix.nodes[n as usize].alloc = bytes;
+        }
+        let real = alloc_of(on_disk(&t.path("wof.txt")).unwrap(), UNIT);
+        assert!(real > 0 && real < SIZE / 2, "{real}");
+
+        // An attribute change, then a rename: nothing on disk grew.
+        for p in ["wof.txt", "ntfs.txt", "plain.txt", "tiny.txt"] {
+            apply(&mut ix, Modified(t.path(p)));
+        }
+        let now = |ix: &Index| ["wof.txt", "ntfs.txt", "plain.txt", "tiny.txt"].map(|p| alloc(ix, p));
+        assert_eq!(now(&ix), [real, SIZE, 16 * UNIT, 0]);
+        std::fs::rename(t.root.join("wof.txt"), t.root.join("w2.txt")).unwrap();
+        apply(&mut ix, Renamed(t.path("wof.txt"), t.path("w2.txt")));
+        assert_eq!(alloc(&ix, "w2.txt"), real);
+        // Unpacked, with its size and time as before.
+        let time = std::fs::metadata(t.root.join("w2.txt")).unwrap().modified().unwrap();
+        compact(&["/u", "/exe"], "w2.txt");
+        std::fs::File::options().write(true).open(t.root.join("w2.txt")).unwrap().set_modified(time).unwrap();
+        apply(&mut ix, Modified(t.path("w2.txt")));
+        assert_eq!(alloc(&ix, "w2.txt"), SIZE);
+
+        // Compressed by NTFS, which the attributes tell.
+        compact(&["/c"], "ntfs.txt");
+        apply(&mut ix, Modified(t.path("ntfs.txt")));
+        let packed = alloc(&ix, "ntfs.txt");
+        assert!(packed > 0 && packed < SIZE / 2, "{packed}");
+        // Written to: still compressed, and measured again (NTFS packs it on its way to the disk).
+        std::fs::write(t.root.join("ntfs.txt"), vec![b'b'; 2 * SIZE as usize]).unwrap();
+        std::fs::File::options().write(true).open(t.root.join("ntfs.txt")).unwrap().sync_all().unwrap();
+        apply(&mut ix, Modified(t.path("ntfs.txt")));
+        assert_eq!(t.size(&ix, "ntfs.txt"), Some(2 * SIZE));
+        assert!(alloc(&ix, "ntfs.txt") < SIZE);
+        // A plain one that grew takes whole clusters.
+        std::fs::write(t.root.join("plain.txt"), vec![b'b'; 5000]).unwrap();
+        apply(&mut ix, Modified(t.path("plain.txt")));
+        assert_eq!(alloc(&ix, "plain.txt"), 2 * UNIT);
     }
 
     #[test]
@@ -2226,7 +2327,6 @@ mod tests {
         noted.take("C:\\c\\gone");
         noted.note(Added("C:\\c\\new".into()), false);
         assert_eq!(noted.again(), [Added("C:\\c\\One".into()), Added("C:\\c\\Two".into())]);
-
         assert!(noted.again().is_empty());
         assert_eq!(noted.notes.len(), 2);
     }
