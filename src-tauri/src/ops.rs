@@ -895,8 +895,8 @@ impl Run {
                         // What is there makes room only for what can go there: one a program has
                         // open, or that may not be moved, would leave the name to nobody. Opened
                         // for its rename from here on, so nothing gets in the way of that later.
-                        if self.is_move && !self.deep && let Some(w) = within {
-                            match open_to_rename(w, src) {
+                        if self.is_move && !self.deep {
+                            match open_to_rename(src, within) {
                                 Ok(file) => opened = Some(file),
                                 Err(e) => return self.give_up(src, meta, reason(&e)),
                             }
@@ -952,7 +952,7 @@ impl Run {
             // Closed again by the time it is copied after all.
             let renamed = match (opened, within) {
                 (Some(file), _) => rename_open(&file, target),
-                (None, Some(w)) => open_to_rename(w, src).and_then(|file| rename_open(&file, target)),
+                (None, Some(_)) => open_to_rename(src, within).and_then(|file| rename_open(&file, target)),
                 (None, None) => rename_entry(src, target),
             };
             match renamed {
@@ -2503,6 +2503,31 @@ mod tests {
         let why = [("a.xlsx", in_the_way.clone()), ("b.xlsx", in_the_way), ("swapped.xlsx", ENTRY_MOVED.to_string())];
         assert_eq!(job.errors, why.map(|(name, why)| (shown(&from.join(name)), why)));
         assert_eq!((job.state.as_str(), job.done_items), ("done", job.total_items));
+    }
+
+    #[test]
+    fn a_move_overwrites_nothing_with_what_it_cannot_move() {
+        let t = Temp::new("move-in-use");
+        let (src, dst) = (t.dir("src"), t.dir("dst"));
+        for (dir, text) in [(&src, "new"), (&dst, "old")] {
+            for name in ["a.xlsx", "free.xlsx"] {
+                fs::write(dir.join(name), text).unwrap();
+            }
+        }
+        // Another name of the same file, which goes to the bin while the file is open for its rename.
+        fs::write(src.join("same.txt"), "same").unwrap();
+        fs::hard_link(src.join("same.txt"), dst.join("same.txt")).unwrap();
+        let sources = ["a.xlsx", "free.xlsx", "same.txt"].map(|n| src.join(n));
+        let sources: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
+        let open = in_use(sources[0]);
+        let (job, _) = run("move", &sources, &dst, &[("overwrite", true)]);
+        drop(open);
+        assert_eq!(fs::read_to_string(dst.join("a.xlsx")).ok().as_deref(), Some("old"));
+        assert_eq!(fs::read_to_string(dst.join("free.xlsx")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(dst.join("same.txt")).unwrap(), "same");
+        assert_eq!((names(&src), names(&t.0.join("bin"))), (vec!["a.xlsx".to_string()], vec!["dst free.xlsx".to_string(), "dst same.txt".to_string()]));
+        let in_the_way = reason(&io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32));
+        assert_eq!((job.state.as_str(), job.errors), ("done", vec![(shown(sources[0]), in_the_way)]));
     }
 
     #[test]
@@ -7650,10 +7675,12 @@ fn create_hard_link(link: &Path, existing: &File) -> io::Result<()> {
     set_name(&same, &name, FILE_LINK_INFORMATION)
 }
 
-/// Opens the entry `within`, at `src`, in its held folder with DELETE, to be
-/// moved on its volume (`rename_open`), and only if it is the entry it was.
-/// While it is open nobody can open it in a way that would keep it there.
-fn open_to_rename(within: Within, src: &Path) -> io::Result<File> {
+/// Opens the entry `src` with DELETE, to be moved on its volume
+/// (`rename_open`): with `within`, in its held folder, and only if it is the
+/// entry it was. While it is open nobody can open it in a way that would keep
+/// it there.
+fn open_to_rename(src: &Path, within: Option<Within>) -> io::Result<File> {
+    let Some(within) = within else { return open_itself(src, DELETE, false) };
     let name = src.file_name().ok_or_else(|| io::Error::from_raw_os_error(ERROR_INVALID_NAME as i32))?;
     let file = open_child(within.folder, name, DELETE, false)?;
     let key = |f: &File| dups::facts(f).and_then(|f| f.key);
