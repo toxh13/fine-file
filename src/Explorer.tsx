@@ -1980,10 +1980,16 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   // The address typed: a folder opens; a file is shown selected in its folder (it is not run).
   const goTyped = async (to: string) => {
     const move = ++moves.current;
-    const kind = await places.pathKind(to).catch(() => "dir" as const);
+    const asked = places.pathKind(to).catch(() => "dir" as const);
+    // A share that does not answer is not waited for: it is gone to, and seen loading there.
+    const slow = new Promise<"slow">((r) => setTimeout(() => r("slow"), 400));
+    const kind = await Promise.race([asked, slow]);
     if (move !== moves.current) return;
-    if (kind === "file") revealFile(to);
-    else navigate(to);
+    if (kind === "file") return revealFile(to);
+    navigate(to);
+    if (kind !== "slow") return;
+    const went = moves.current;
+    if ((await asked) === "file" && went === moves.current) revealFile(to);
   };
 
   const openFile = (file: string) => api.open(file).catch((err) => toast(String(err), "error"));
