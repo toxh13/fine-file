@@ -2588,8 +2588,12 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     return () => ro.disconnect();
   }, [path, editingAddress]);
   const pasteTitle = canPaste === false ? "클립보드에 붙여넣을 파일이 없어요" : undefined;
+  // Until the new answer is there, the list has the last one's rows (or none).
+  const jevEarlier = jevBusy && jevRes !== null;
   const emptyText = jevRes
-    ? jevEmpty(jevRes.found, jevLow ? 0 : jevHidden)
+    ? jevEarlier
+      ? "답이 오면 여기에 나와요"
+      : jevEmpty(jevRes.found, jevLow ? 0 : jevHidden)
     : searching
       ? "검색 결과가 없어요"
       : loadError
@@ -3312,6 +3316,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
                 {aiQuitOnly ? "그만 기다리기" : "멈추기"}
               </button>
               <span className="muted">
+                {jevEarlier && rows.length > 0 && "아래 목록은 앞서 찾은 결과예요. "}
                 {jevQueued && "앞에서 보낸 검색이 끝나면 이어서 물어요. "}
                 {aiStopping
                   ? `지금 판정 중인 ${aiEngine === "ollama" ? "항목" : "묶음"}이 끝나면 확인한 것만 보여요`
@@ -3499,7 +3504,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       <footer className="status">
         <span>
           {jevRes
-            ? jevLine(jevRes.found, jevMatched)
+            ? `${jevEarlier ? "앞서 찾은 결과 · " : ""}${jevLine(jevRes.found, jevMatched)}`
             : searching
               ? `검색 결과 ${shownRes!.total.toLocaleString()}개${shownRes!.total > shownRes!.items.length ? ` (큰 순서로 ${shownRes!.items.length.toLocaleString()}개 표시)` : ""} · ${shownRes!.ms}ms`
               : fresh
