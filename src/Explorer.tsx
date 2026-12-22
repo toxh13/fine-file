@@ -130,7 +130,7 @@ const isMissing = (e: unknown) => /\(os error (2|3|267)\)/.test(String(e));
 const isDenied = (e: unknown) => /\(os error 5\)/.test(String(e));
 
 /** What a folder read through the admin session refuses (it is read-only). */
-const READ_ONLY = "관리자 권한으로 읽는 중이라 읽기만 할 수 있어요. 바꾸거나 옮기거나 지울 수 없어요";
+const READ_ONLY = "관리자 권한으로 읽은 목록이라 보기만 할 수 있어요. 바꾸거나 옮기거나 지울 수 없어요";
 
 /** Why delete is off while one runs. */
 const DELETE_BUSY = "지우는 중이에요. 끝난 뒤에 다시 해 주세요";
@@ -3227,7 +3227,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
         <div className="banner admin-read" role="status">
           <span className="admin-read-dot" aria-hidden="true" />
           <span className="grow">
-            <b>관리자 권한으로 읽는 중 (읽기 전용)</b> · 이 폴더에서는 이름 바꾸기, 휴지통, 붙여넣기를 할 수 없어요. 폴더
+            <b>관리자 권한으로 읽은 목록 (읽기 전용)</b> · 이 폴더에서는 이름 바꾸기, 휴지통, 붙여넣기를 할 수 없어요. 폴더
             크기는 보이지 않아요.
           </span>
         </div>
@@ -3510,7 +3510,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
               : fresh
                 ? `항목 ${rows.length.toLocaleString()}개${fresh.indexed && current ? ` · 전체 ${formatSize(total)}` : ""}`
                 : readOnly
-                  ? `항목 ${rows.length.toLocaleString()}개 · 관리자 권한으로 읽는 중 (읽기 전용)`
+                  ? `항목 ${rows.length.toLocaleString()}개 · 관리자 권한으로 읽은 목록 (읽기 전용)`
                   : loadError
                     ? "열 수 없는 폴더예요"
                     : "불러오는 중…"}
