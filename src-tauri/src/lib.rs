@@ -1075,6 +1075,7 @@ fn run_sync(
     })
     .map_err(failed)?;
     let synced = sync::finish(drive, found, base.as_deref(), cluster, ctl).map_err(failed)?;
+    watcher.measure(synced.packed);
     let ix = synced.index;
     let note = match (synced.kept, synced.unopened) {
         (0, 0) => None,

@@ -33,6 +33,9 @@ pub const FLAG_NOT_LINK: u32 = 64;
 /// those). Removing it live takes the file's bytes out of the totals although
 /// the other links still hold them (`linked_removed`).
 pub const FLAG_LINKED: u32 = 128;
+/// Only in what a walk gives, never in an index: a compressed or sparse file,
+/// which takes up less room than its size.
+pub const FLAG_PACKED: u32 = 256;
 
 pub const ROOT: u32 = 0;
 const NO_PARENT: u32 = u32::MAX;
@@ -219,7 +222,7 @@ impl Index {
             order.push(i);
             let dir = e.flags & FLAG_DIR != 0;
             // Folders cannot be hard-linked.
-            let mut flags = if dir { e.flags & !(FLAG_HARDLINK | FLAG_LINKED) } else { e.flags };
+            let mut flags = e.flags & !if dir { FLAG_HARDLINK | FLAG_LINKED | FLAG_PACKED } else { FLAG_PACKED };
             // Name offsets are u32. Past 4 GiB of names an entry keeps its slot
             // (so node indices still line up) but is hidden instead of wrapping.
             let (start, len) = match name_slot(names.len(), e.name.len()) {

@@ -20,7 +20,7 @@
 //! syncs of each drive are running (`Jobs`).
 
 use super::walk::{self, Control, Walked};
-use crate::index::{Index, RawEntry, FLAG_DELETED, FLAG_DIR, FLAG_HARDLINK, FLAG_LINKED, FLAG_NOT_LINK, FLAG_REPARSE, ROOT};
+use crate::index::{Index, RawEntry, FLAG_DELETED, FLAG_DIR, FLAG_HARDLINK, FLAG_LINKED, FLAG_NOT_LINK, FLAG_PACKED, FLAG_REPARSE, ROOT};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -45,6 +45,8 @@ pub struct Synced {
     /// ...and how many of them kept what the index before found below them
     /// (`Merged::kept`).
     pub kept: usize,
+    /// See `Merged::packed`.
+    pub packed: Vec<(String, bool)>,
 }
 
 /// What the walk of a sync found (`walk_drive`), for `finish`.
@@ -90,7 +92,7 @@ pub fn finish(drive: &str, found: Found, base: Option<&RwLock<Index>>, cluster: 
     }
     let ms = started.elapsed().as_millis() as u64;
     let index = Index::build(drive, method, ms, merged.entries, walk::ROOT_ID);
-    Ok(Synced { index, unopened: merged.unopened, kept: merged.kept })
+    Ok(Synced { index, unopened: merged.unopened, kept: merged.kept, packed: merged.packed })
 }
 
 /// Both halves of a sync, one after the other.
@@ -111,6 +113,10 @@ pub struct Merged {
     /// the base has when it saw into protected folders, else (a walk's base,
     /// which could not open them either) only those it had anything below.
     pub kept: usize,
+    /// For a base that has what files take up on disk: the compressed and
+    /// sparse files, which the walk has only the size of, to be measured
+    /// (`Watcher::measure`). True for one the base had as it is now.
+    pub packed: Vec<(String, bool)>,
 }
 
 const NONE: u32 = u32::MAX;
@@ -156,7 +162,7 @@ fn rounded(size: u64, unit: u64) -> u64 {
 pub fn merge(walked: Walked, base: Option<&Index>, cluster: u64) -> Merged {
     let Walked { mut entries, unopened } = walked;
     let Some(base) = base else {
-        return Merged { entries, unopened: unopened.len(), kept: 0 };
+        return Merged { entries, unopened: unopened.len(), kept: 0, packed: Vec::new() };
     };
     let unit = if sees_protected(&base.method) { cluster } else { 0 };
     by_parent(&mut entries);
@@ -169,6 +175,7 @@ pub fn merge(walked: Walked, base: Option<&Index>, cluster: u64) -> Merged {
     }
     let mut exact: HashMap<&str, u32> = HashMap::new();
     let mut folded: HashMap<String, u32> = HashMap::new();
+    let mut same: HashSet<u64> = HashSet::new();
     let mut start = 0;
     while start < entries.len() {
         let parent = entries[start].parent;
@@ -215,6 +222,9 @@ pub fn merge(walked: Walked, base: Option<&Index>, cluster: u64) -> Merged {
             match node {
                 Some((_, n)) if n.flags & FLAG_DIR == 0 && n.size == e.size && n.modified == e.modified => {
                     e.alloc = n.alloc;
+                    if e.flags & FLAG_PACKED != 0 {
+                        same.insert(e.id);
+                    }
                     e.flags |= n.flags & (FLAG_HARDLINK | FLAG_LINKED);
                 }
                 _ => e.alloc = rounded(e.size, unit),
@@ -222,6 +232,8 @@ pub fn merge(walked: Walked, base: Option<&Index>, cluster: u64) -> Merged {
         }
     }
     let protected = sees_protected(&base.method);
+    let packed = if protected { walk::packed(&base.drive, &entries) } else { Vec::new() };
+    let packed = packed.into_iter().map(|(id, p)| (p, same.contains(&id))).collect();
     let mut kept = 0;
     for (id, path) in &unopened {
         let b = match base_of.get(*id as usize).copied() {
@@ -239,7 +251,7 @@ pub fn merge(walked: Walked, base: Option<&Index>, cluster: u64) -> Merged {
     if protected {
         keep_metafiles(base, first_free, &mut entries);
     }
-    Merged { entries, unopened: unopened.len(), kept }
+    Merged { entries, unopened: unopened.len(), kept, packed }
 }
 
 /// Appends the base's NTFS metafiles (`METAFILES`) that the walk did not

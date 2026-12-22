@@ -102,6 +102,11 @@ const IN_MFT: u64 = 4096;
 /// away, each part under a lock of its own, so commands reading the drive
 /// get in between (a rescan can hand over MAX_HELD changes at once).
 const CHUNK: usize = 5000;
+/// When a compressed or sparse file is measured again after a change: NTFS
+/// sets aside room for all that is written and gives back what it does not
+/// need on the way to the disk, without a notification: moments later, or
+/// much later when a lot waits to be written. Each counts from the one before.
+const SETTLE: [Duration; 4] = [Duration::from_secs(2), Duration::from_secs(8), Duration::from_secs(30), Duration::from_secs(120)];
 
 // A drive marked stale for one of these is synced again by itself (lib.rs `auto_sync`).
 // Not "soon": a drive that keeps missing changes is synced less and less often (sync::AutoSync).
@@ -205,6 +210,15 @@ impl Watcher {
         }
     }
 
+    /// Has compressed and sparse files measured that the index to be attached
+    /// has only the size of, or (true) an earlier measure that may have come
+    /// too early (`SETTLE`). Before `attach`.
+    pub fn measure(&self, packed: Vec<(String, bool)>) {
+        if let Some(target) = self.held.as_ref().and_then(|h| h.target.as_ref()) {
+            *target.packed.lock().unwrap_or_else(PoisonError::into_inner) = packed;
+        }
+    }
+
     /// Gives a watcher started without an index (`start` with None) the
     /// index to apply its changes to, the ones it held so far first. What
     /// went wrong while it waited (lost changes, a failed start) is reported
@@ -242,6 +256,8 @@ struct Target {
     index: Mutex<Option<(Arc<RwLock<Index>>, u64)>>,
     /// Set when an index is attached, which wakes a watcher holding changes.
     ready: Event,
+    /// `Watcher::measure`, until the watcher takes them.
+    packed: Mutex<Vec<(String, bool)>>,
     /// The drive's cluster size.
     cluster: u64,
 }
@@ -281,7 +297,7 @@ pub fn start(drive: &str, shared: Option<Arc<RwLock<Index>>>, sink: Arc<dyn Sink
         (Ok(stop), Ok(ready)) => (Arc::new(stop), ready),
         (Err(e), _) | (_, Err(e)) => return failed(drive, sink, status, links, e, held),
     };
-    let target = Arc::new(Target { index: Mutex::new(None), ready, cluster: win::cluster_size(drive).unwrap_or(0) });
+    let target = Arc::new(Target { index: Mutex::new(None), ready, packed: Mutex::default(), cluster: win::cluster_size(drive).unwrap_or(0) });
     if let Some(shared) = shared {
         let unit = target.unit_for(&shared);
         target.set(shared, unit);
@@ -398,9 +414,10 @@ impl Worker {
         }
         // Ends in a row that were errors, with no read getting through in between.
         let mut fails = 0;
+        let mut settle = Settle::default();
         loop {
             let mut read = false;
-            let end = catch_unwind(AssertUnwindSafe(|| self.watch(&mut root, &mut read))).unwrap_or(End::Broken);
+            let end = catch_unwind(AssertUnwindSafe(|| self.watch(&mut root, &mut read, &mut settle))).unwrap_or(End::Broken);
             // Closing the root lets an eject or a volume lock go ahead.
             drop(root);
             if read {
@@ -445,7 +462,7 @@ impl Worker {
 
     /// Reads changes until stopped, released or broken. Sets `read` once a
     /// read has come through.
-    fn watch(&self, root: &mut Root, read: &mut bool) -> End {
+    fn watch(&self, root: &mut Root, read: &mut bool, settle: &mut Settle) -> End {
         const STOPPED: u32 = WAIT_OBJECT_0;
         const READ: u32 = WAIT_OBJECT_0 + 1;
         const RELEASE: u32 = WAIT_OBJECT_0 + 2;
@@ -466,7 +483,9 @@ impl Worker {
             return End::Failed(e);
         }
         loop {
-            let wait = due.map_or(INFINITE, |d| d.saturating_duration_since(Instant::now()).as_millis() as u32);
+            // `due` is set while anything waits in `batch`, which goes before the looks.
+            let wake = due.or(settle.next);
+            let wait = wake.map_or(INFINITE, |d| d.saturating_duration_since(Instant::now()).as_millis() as u32);
             let handles = [self.stop.0, root.io.0, root.pnp.events.release.0, self.target.ready.0];
             // Until an index is attached, its arrival wakes the thread too.
             let count = if target.is_some() { 3 } else { 4 };
@@ -538,14 +557,32 @@ impl Worker {
                 }
             }
             let Some((shared, unit)) = &target else { continue };
+            let packed = std::mem::take(&mut *self.target.packed.lock().unwrap_or_else(PoisonError::into_inner));
+            for (p, measured) in packed {
+                settle.wait(p, if measured { SETTLE.len() - 1 } else { 0 }, Instant::now());
+            }
             if due.is_some_and(|d| Instant::now() >= d) {
                 let now = next_chunk(&mut batch, &mut modified);
+                settle.renamed(&now);
                 // What did not fit is due straight away.
                 due = (!batch.is_empty()).then(Instant::now);
-                let Some(later) = self.flush(shared, *unit, now, &mut noted) else { return End::Broken };
+                let Some((later, packed)) = self.flush(shared, *unit, now, &mut noted) else { return End::Broken };
                 if requeue(&mut batch, later, &mut noted) {
                     self.mark_stale(LOST);
                 }
+                settle.changed(packed, Instant::now());
+                if !batch.is_empty() {
+                    due.get_or_insert_with(|| Instant::now() + COALESCE);
+                }
+            }
+            let looks = if batch.is_empty() { settle.take(Instant::now()) } else { Vec::new() };
+            if !looks.is_empty() {
+                let again = looks.iter().map(|(p, _)| Change::Modified(p.clone())).collect();
+                let Some((later, packed)) = self.flush(shared, *unit, again, &mut noted) else { return End::Broken };
+                // Not with `requeue`: `noted` still waits for the renames of the
+                // batch before, which this is not one of.
+                batch = later;
+                settle.looked(looks, packed, Instant::now());
                 if !batch.is_empty() {
                     due.get_or_insert_with(|| Instant::now() + COALESCE);
                 }
@@ -555,9 +592,11 @@ impl Worker {
 
     /// Applies a batch. Returns changes to look at again with the next batch
     /// (folders that turned up without their contents, changes in a folder
-    /// renamed since), or None after a panic. `noted`: see `Noted`.
-    fn flush(&self, shared: &RwLock<Index>, unit: u64, changes: Vec<Change>, noted: &mut Noted) -> Option<Vec<Change>> {
-        let prep = prepare(&changes, unit);
+    /// renamed since) and the files to measure again (`Settle`), or None after
+    /// a panic. `noted`: see `Noted`.
+    fn flush(&self, shared: &RwLock<Index>, unit: u64, changes: Vec<Change>, noted: &mut Noted) -> Option<(Vec<Change>, Vec<String>)> {
+        let mut prep = prepare(&changes, unit);
+        let packed = std::mem::take(&mut prep.packed);
         let mut ix = shared.write().unwrap_or_else(PoisonError::into_inner);
         // Caught while the lock is still held, so a panic cannot poison it
         // for every command that reads this drive.
@@ -577,7 +616,7 @@ impl Worker {
         if out.full || !out.dirs.is_empty() || !out.removed.is_empty() {
             self.sink.changed(&self.drive, out.dirs, out.full, out.removed);
         }
-        Some(out.later)
+        Some((out.later, packed))
     }
 
     /// Opens the root again once the drive is back to normal: an eject that
@@ -1045,20 +1084,25 @@ enum Disk {
     Found(Meta),
 }
 
-/// Never follows a link: a junction is recorded as itself.
 fn stat(path: &str, unit: u64) -> Disk {
+    stat_packed(path, unit).0
+}
+
+/// Never follows a link: a junction is recorded as itself. Also whether it is
+/// a compressed or sparse file, when `unit` has that counted.
+fn stat_packed(path: &str, unit: u64) -> (Disk, bool) {
     match std::fs::symlink_metadata(path) {
         Ok(m) => {
             let attrs = m.file_attributes();
             let tag = walk::folder_tag(attrs, m.file_type().is_symlink(), || path.into());
             let flags = walk::flags_of(attrs, tag);
             let size = if flags & FLAG_DIR != 0 { 0 } else { m.file_size() };
-            let packed = unit != 0 && flags & FLAG_DIR == 0 && attrs & (FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE) != 0;
+            let packed = unit != 0 && size != 0 && attrs & (FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_SPARSE_FILE) != 0;
             let used = if packed { on_disk(path).unwrap_or(size) } else { size };
-            Disk::Found(Meta { flags, size, alloc: alloc_of(used, unit), modified: m.last_write_time() as i64 })
+            (Disk::Found(Meta { flags, size, alloc: alloc_of(used, unit), modified: m.last_write_time() as i64 }), packed)
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Disk::Missing,
-        Err(_) => Disk::Unknown,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (Disk::Missing, false),
+        Err(_) => (Disk::Unknown, false),
     }
 }
 
@@ -1236,6 +1280,85 @@ fn requeue(batch: &mut Vec<Change>, later: Vec<Change>, noted: &mut Noted) -> bo
     full
 }
 
+/// Compressed and sparse files to measure again a while after they changed
+/// (`SETTLE`).
+#[derive(Default)]
+struct Settle {
+    /// By ASCII-lowercased path.
+    waiting: BTreeMap<String, Look>,
+    /// When to call `take`; None with nothing waiting. May be too early.
+    next: Option<Instant>,
+}
+
+struct Look {
+    path: String,
+    due: Instant,
+    /// Which of SETTLE it is.
+    at: usize,
+}
+
+impl Settle {
+    fn wait(&mut self, path: String, at: usize, now: Instant) {
+        let key = path.to_ascii_lowercase();
+        // Beyond this many the first measure has to do.
+        if self.waiting.len() >= MAX_HELD && !self.waiting.contains_key(&key) {
+            return;
+        }
+        let due = now + SETTLE[at];
+        self.waiting.insert(key, Look { path, due, at });
+        self.next = Some(self.next.map_or(due, |n| n.min(due)));
+    }
+
+    /// `paths` were just changed: any look still to come starts over.
+    fn changed(&mut self, paths: Vec<String>, now: Instant) {
+        for p in paths {
+            self.wait(p, 0, now);
+        }
+    }
+
+    /// Has what waits at or below a path that got a new name wait there.
+    fn renamed(&mut self, changes: &[Change]) {
+        for c in changes {
+            let Change::Renamed(old, new) = c else { continue };
+            if self.waiting.is_empty() {
+                return;
+            }
+            let key = old.to_ascii_lowercase();
+            // `]` is the character after `\`.
+            let (from, to) = (format!("{key}\\"), format!("{key}]"));
+            let mut keys: Vec<String> = self.waiting.range(from..to).map(|(k, _)| k.clone()).collect();
+            keys.push(key);
+            for k in keys {
+                let Some(mut look) = self.waiting.remove(&k) else { continue };
+                look.path = format!("{new}{}", &look.path[old.len()..]);
+                self.waiting.insert(look.path.to_ascii_lowercase(), look);
+            }
+        }
+    }
+
+    /// Those due by now, a chunk at most, each with which look it is.
+    fn take(&mut self, now: Instant) -> Vec<(String, usize)> {
+        if self.next.is_none_or(|n| now < n) {
+            return Vec::new();
+        }
+        let due: Vec<String> = self.waiting.iter().filter(|(_, l)| l.due <= now).take(CHUNK).map(|(k, _)| k.clone()).collect();
+        let due = due.iter().filter_map(|k| self.waiting.remove(k)).map(|l| (l.path, l.at)).collect();
+        self.next = self.waiting.values().map(|l| l.due).min();
+        due
+    }
+
+    /// `looks` were taken and looked at; those still among `packed` wait for
+    /// their next look, if there is one.
+    fn looked(&mut self, looks: Vec<(String, usize)>, packed: Vec<String>, now: Instant) {
+        let packed: HashSet<String> = packed.into_iter().collect();
+        for (p, at) in looks {
+            if at + 1 < SETTLE.len() && packed.contains(&p) {
+                self.wait(p, at + 1, now);
+            }
+        }
+    }
+}
+
 /// Disk state of the batch's paths and the contents of new folders, read
 /// before the index is locked.
 struct Prepared {
@@ -1247,6 +1370,8 @@ struct Prepared {
     /// Lowercase names now in each folder (by lowercase path) where
     /// something went away under what looks like an 8.3 alias.
     listings: HashMap<String, HashSet<String>>,
+    /// Compressed and sparse files among the paths and in the walks (`Settle`).
+    packed: Vec<String>,
 }
 
 fn prepare(changes: &[Change], unit: u64) -> Prepared {
@@ -1254,7 +1379,7 @@ fn prepare(changes: &[Change], unit: u64) -> Prepared {
     // New folders as reported, and by lowercase path (`inside_any`).
     let mut roots: Vec<String> = Vec::new();
     let mut lower: HashSet<String> = HashSet::new();
-    let look = |p: &str, disk: &mut HashMap<String, Disk>| *disk.entry(p.to_string()).or_insert_with(|| stat(p, unit));
+    let mut packed: Vec<String> = Vec::new();
     for c in changes {
         let p = match c {
             Change::Added(p) | Change::Removed(p) | Change::Modified(p) | Change::Renamed(_, p) => p,
@@ -1262,7 +1387,13 @@ fn prepare(changes: &[Change], unit: u64) -> Prepared {
         if inside_any(&lower, p) {
             continue;
         }
-        let d = look(p, &mut disk);
+        let d = *disk.entry(p.to_string()).or_insert_with(|| {
+            let (d, is_packed) = stat_packed(p, unit);
+            if is_packed {
+                packed.push(p.clone());
+            }
+            d
+        });
         if let (Change::Added(_), Disk::Found(m)) = (c, d)
             && is_plain_dir(m)
             && lower.insert(p.to_ascii_lowercase())
@@ -1278,6 +1409,9 @@ fn prepare(changes: &[Change], unit: u64) -> Prepared {
             let mut below = walk::scan(&format!("{r}\\"));
             for e in &mut below {
                 e.alloc = alloc_of(e.size, unit);
+            }
+            if unit != 0 {
+                packed.extend(walk::packed(&r, &below).into_iter().map(|(_, p)| p));
             }
             // Renamed away while it was walked: what was found is of no use.
             let now = stat(&r, unit);
@@ -1301,7 +1435,7 @@ fn prepare(changes: &[Change], unit: u64) -> Prepared {
             listings.insert(key, names);
         }
     }
-    Prepared { disk, walks, listings }
+    Prepared { disk, walks, listings, packed }
 }
 
 struct Applied {
@@ -2616,6 +2750,111 @@ mod tests {
         wait_for("the watched folder to be deletable", || std::fs::remove_dir_all(root).is_ok() || !root.exists());
     }
 
+    /// NTFS sets aside the whole size of what is written to a compressed file
+    /// and packs it on its way to the disk, which no notification tells of.
+    #[test]
+    fn a_packed_file_settles_on_its_size_on_disk() {
+        const SIZE: usize = 2 << 20;
+        let t = Tree::new("settle");
+        let dir = t.root.join("packed");
+        std::fs::create_dir(&dir).unwrap();
+        let out = std::process::Command::new("compact").arg("/c").arg(&dir).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mut ix = t.index();
+        ix.method = "mft".into();
+        let shared = Arc::new(RwLock::new(ix));
+        let w = start(&t.drive, Some(shared.clone()), Arc::new(Seen::default()));
+        assert_eq!(w.status().state, "watching");
+        let packed = |p: &str| {
+            let ix = shared.read().unwrap();
+            ix.find(&t.path(p)).map(|n| ix.nodes[n as usize]).is_some_and(|n| n.size == SIZE as u64 && n.alloc < n.size / 2)
+        };
+        std::fs::write(dir.join("a.bin"), vec![b'a'; SIZE]).unwrap();
+        // In a new folder, which is walked, and in one below it.
+        std::fs::create_dir_all(dir.join("new").join("below")).unwrap();
+        std::fs::write(dir.join("new").join("b.bin"), vec![b'b'; SIZE]).unwrap();
+        std::fs::write(dir.join("new").join("below").join("c.bin"), vec![b'c'; SIZE]).unwrap();
+        let files = ["packed\\a.bin", "packed\\new\\b.bin", "packed\\new\\below\\c.bin"];
+        for p in files {
+            wait_for(p, || t.size(&shared.read().unwrap(), p) == Some(SIZE as u64));
+            // To the disk now, however much else waits to be written.
+            std::fs::File::options().write(true).open(t.path(p)).unwrap().sync_all().unwrap();
+        }
+        for p in files {
+            wait_for(p, || packed(p));
+        }
+        drop(w);
+    }
+
+    /// Changed while no watcher was there to hear of it: a sync, which has
+    /// only the size, names the packed files for the new watcher.
+    #[test]
+    fn a_sync_has_packed_files_measured() {
+        use crate::scan::sync;
+        const SIZE: usize = 2 << 20;
+        let t = Tree::new("sync-packed");
+        let dir = t.root.join("plain").join("packed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = std::process::Command::new("compact").arg("/c").arg(&dir).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        t.write("plain\\packed\\old.bin", SIZE);
+        t.write("plain\\big.bin", SIZE);
+        let mut base = t.index();
+        base.method = "mft".into();
+        t.write("plain\\packed\\new.bin", SIZE);
+        std::fs::File::options().write(true).open(dir.join("new.bin")).unwrap().sync_all().unwrap();
+
+        let w = start(&t.drive, None, Arc::new(Seen::default()));
+        let ctl = walk::Control::default();
+        let synced = sync::finish(&t.drive, sync::walk_drive(&t.drive, &ctl).unwrap(), Some(&RwLock::new(base)), 4096, &ctl).unwrap();
+        let mut packed = synced.packed.clone();
+        packed.sort();
+        assert_eq!(packed, [(t.path("plain\\packed\\new.bin"), false), (t.path("plain\\packed\\old.bin"), true)]);
+        let shared = Arc::new(RwLock::new(synced.index));
+        assert!(shared.read().unwrap().nodes.iter().all(|n| n.flags & crate::index::FLAG_PACKED == 0));
+        w.measure(synced.packed);
+        w.attach(shared.clone());
+        wait_for("the size on disk", || {
+            let ix = shared.read().unwrap();
+            ix.nodes[ix.find(&t.path("plain\\packed\\new.bin")).unwrap() as usize].alloc < SIZE as u64 / 2
+        });
+        drop(w);
+    }
+
+    #[test]
+    fn each_look_at_a_packed_file_comes_once() {
+        let t0 = Instant::now();
+        let at = |secs| t0 + Duration::from_secs(secs);
+        let one = |look| vec![("a".to_string(), look)];
+        let to = |o: &str, n: &str| Change::Renamed(o.into(), n.into());
+        let a = || vec!["a".to_string()];
+        let mut s = Settle::default();
+        assert!(s.next.is_none() && s.take(at(100)).is_empty());
+        s.changed(a(), t0);
+        assert!(s.take(at(1)).is_empty());
+        // Changed again meanwhile: only the later look is left.
+        s.changed(a(), at(1));
+        assert!(s.take(at(2)).is_empty());
+        assert_eq!(s.next, Some(at(3)));
+        assert_eq!(s.take(at(3)), one(0));
+        s.looked(one(0), a(), at(3));
+        assert!(s.take(at(10)).is_empty());
+        assert_eq!(s.take(at(11)), one(1));
+        let last = SETTLE.len() - 1;
+        s.looked(one(last), a(), at(11));
+        assert!(s.next.is_none() && s.waiting.is_empty());
+        // No longer there, or no longer packed.
+        s.looked(one(0), Vec::new(), at(11));
+        assert!(s.next.is_none());
+        // More than a chunk: the rest is due straight away.
+        s.changed((0..CHUNK + 1).map(|i| i.to_string()).collect(), t0);
+        assert_eq!((s.take(at(2)).len(), s.next, s.take(at(2)).len(), s.next), (CHUNK, Some(at(2)), 1, None));
+        // A new name for it, or for a folder above it, and names that only begin alike.
+        s.changed(["C:\\Dir\\sub\\a", "C:\\dir2\\b", "C:\\c"].map(String::from).to_vec(), t0);
+        s.renamed(&[to("C:\\dir", "C:\\New"), to("C:\\c", "C:\\new\\C"), to("C:\\new", "C:\\n")]);
+        assert_eq!(s.take(at(2)), ["C:\\dir2\\b", "C:\\n\\C", "C:\\n\\sub\\a"].map(|p| (p.to_string(), 0)));
+    }
+
     #[test]
     fn watches_a_folder_live() {
         let t = Tree::new("live");
@@ -2741,7 +2980,7 @@ mod tests {
     /// A watcher thread's work for `drive`, applying to `shared` and telling
     /// `seen`, not running yet.
     fn worker(drive: &str, shared: Arc<RwLock<Index>>, seen: Arc<Seen>) -> Worker {
-        let target = Arc::new(Target { index: Mutex::new(None), ready: Event::new().unwrap(), cluster: 0 });
+        let target = Arc::new(Target { index: Mutex::new(None), ready: Event::new().unwrap(), packed: Mutex::default(), cluster: 0 });
         target.set(shared, 0);
         Worker {
             drive: drive.into(),

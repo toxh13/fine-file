@@ -1,8 +1,9 @@
 //! Fallback scanner: walks folders in parallel with normal user rights.
 //! Slower than reading the MFT, and folders the user cannot open are skipped.
 
-use crate::index::{RawEntry, FLAG_DIR, FLAG_HIDDEN, FLAG_NOT_LINK, FLAG_REPARSE, FLAG_SYSTEM};
+use crate::index::{RawEntry, FLAG_DIR, FLAG_HIDDEN, FLAG_NOT_LINK, FLAG_PACKED, FLAG_REPARSE, FLAG_SYSTEM};
 use crate::win;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::fs::MetadataExt;
@@ -13,7 +14,9 @@ use std::sync::Mutex;
 const ATTR_HIDDEN: u32 = 0x2;
 const ATTR_SYSTEM: u32 = 0x4;
 const ATTR_DIRECTORY: u32 = 0x10;
+const ATTR_SPARSE: u32 = 0x200;
 const ATTR_REPARSE: u32 = 0x400;
+const ATTR_COMPRESSED: u32 = 0x800;
 
 pub const ROOT_ID: u64 = 0;
 
@@ -68,6 +71,30 @@ pub fn walk(root: &str, ctl: &Control) -> Walked {
     Walked { entries: out.into_inner().unwrap(), unopened: unopened.into_inner().unwrap() }
 }
 
+/// The compressed and sparse files among `entries`, a walk of `root` (no
+/// trailing backslash): their walk ids and paths.
+pub fn packed(root: &str, entries: &[RawEntry]) -> Vec<(u64, String)> {
+    let files: Vec<&RawEntry> = entries.iter().filter(|e| e.flags & FLAG_PACKED != 0).collect();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let dirs: HashMap<u64, &RawEntry> = entries.iter().filter(|e| e.flags & FLAG_DIR != 0).map(|e| (e.id, e)).collect();
+    let path = |file: &RawEntry| {
+        let mut parts = vec![file.name.as_str()];
+        let mut up = file.parent;
+        while up != ROOT_ID {
+            // A folder's id is lower than its children's, so this ends.
+            let dir = dirs.get(&up)?;
+            parts.push(&dir.name);
+            up = dir.parent;
+        }
+        parts.push(root);
+        parts.reverse();
+        Some((file.id, parts.join("\\")))
+    };
+    files.into_iter().filter_map(path).collect()
+}
+
 /// What every folder visit of one walk shares.
 #[derive(Clone, Copy)]
 struct Walk<'s> {
@@ -112,7 +139,10 @@ fn visit<'s>(s: &rayon::Scope<'s>, dir: PathBuf, dir_id: u64, w: Walk<'s>) {
         let id = w.next_id.fetch_add(1, Ordering::Relaxed);
         let size = if is_dir { 0 } else { meta.file_size() };
         let tag = folder_tag(attrs, meta.file_type().is_symlink(), || entry.path());
-        let flags = flags_of(attrs, tag);
+        let mut flags = flags_of(attrs, tag);
+        if size != 0 && attrs & (ATTR_COMPRESSED | ATTR_SPARSE) != 0 {
+            flags |= FLAG_PACKED;
+        }
         local.push(RawEntry {
             id,
             parent: dir_id,
