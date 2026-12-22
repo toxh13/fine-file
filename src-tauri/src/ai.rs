@@ -460,6 +460,11 @@ pub(crate) fn date(ft: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// A FILETIME as this PC's date, as the list shows it and AI 검색 asks with (meaning.rs).
+fn local_date(ft: i64) -> String {
+    if ft <= 0 { date(ft) } else { date(ft + crate::meaning::local_offset(now_filetime())) }
+}
+
 pub(crate) fn category_label(c: &str) -> &'static str {
     match c {
         "system" => "시스템",
@@ -745,7 +750,7 @@ fn row(e: &EntryInfo, sized: bool) -> String {
     if e.system {
         cat.push_str(", 시스템 속성");
     }
-    format!("{} | {} | {size} | {files} | {} | {cat}", kind(e), listed_name(&e.name), date(e.modified))
+    format!("{} | {} | {size} | {files} | {} | {cat}", kind(e), listed_name(&e.name), local_date(e.modified))
 }
 
 fn live_children(ix: &Index, n: u32) -> Vec<u32> {
@@ -769,14 +774,14 @@ fn summary_indexed(ix: &Index, n: u32) -> String {
     let kids = live_children(ix, n);
     let dirs = kids.iter().filter(|&&c| ix.nodes[c as usize].flags & FLAG_DIR != 0).count();
     out.line(format!("기준 폴더: {}", me.path));
-    out.line(format!("정보 출처: 드라이브 스캔 결과 ({} 스캔, 이후 바뀐 것도 반영)", date(ix.scanned_at)));
+    out.line(format!("정보 출처: 드라이브 스캔 결과 ({} 스캔, 이후 바뀐 것도 반영)", local_date(ix.scanned_at)));
     out.line(format!(
         "전체 {}, 파일 {}개, 바로 아래 항목 {}개 (폴더 {dirs}개, 파일 {}개), 수정일 {}, 분류 {}",
         human(me.size),
         count(u64::from(me.files)),
         kids.len(),
         kids.len() - dirs,
-        date(me.modified),
+        local_date(me.modified),
         category_label(classify::category(&me.path, &me.name, true)),
     ));
     out.line("");
@@ -876,7 +881,7 @@ fn summary_live(path: &str) -> Result<String, String> {
         kids.len(),
         kids.len() - dirs,
         human(file_bytes),
-        date(me.modified)
+        local_date(me.modified)
     ));
     out.line("");
     out.line(format!("바로 아래 항목 (폴더 먼저, 이름 순서로 {}개)", kids.len().min(LIVE_ITEMS)));
@@ -2521,7 +2526,7 @@ fn jev_item(e: &EntryInfo, sized: bool) -> Value {
         "kind": kind(e),
         "size": if e.is_dir && !sized { "모름".to_string() } else { human(e.size) },
         "files": if e.is_dir && sized { Value::from(e.files) } else { Value::Null },
-        "modified": date(e.modified),
+        "modified": local_date(e.modified),
         "category": category_label(classify::category(&e.path, &e.name, e.is_dir)),
         "hidden": e.hidden,
         "system": e.system,
@@ -3290,6 +3295,26 @@ mod tests {
         assert!(text.contains("폴더 | 사진 | ? | - |"));
         assert!(text.contains("파일 | 메모.txt | 4 B | - |"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The dates a model gets are those the list shows: this PC's, not UTC's
+    /// (in Korea a file of 08:00 on 1 January went out as 31 December). On a
+    /// PC set to UTC the two are the same.
+    #[test]
+    fn dates_sent_are_this_pcs() {
+        const HOUR: i64 = 3600 * 10_000_000;
+        // 2025-12-31 00:00 UTC and each hour after it, for a day.
+        for ft in (0..24).map(|h| 116_444_736_000_000_000 + 1_767_139_200 * 10_000_000 + h * HOUR) {
+            let local = date(ft + crate::meaning::local_offset(ft));
+            let e = EntryInfo { name: "a.txt".into(), path: "C:\\t\\a.txt".into(), is_dir: false, size: 1, alloc: 0, modified: ft, files: 0, hidden: false, system: false, reparse: false };
+            assert!(row(&e, true).contains(&format!("| {local} |")), "{} is not {local}", row(&e, true));
+            assert_eq!(jev_item(&e, true)["modified"], local.as_str());
+            let mut ix = Index::build("C:", "test", 0, vec![RawEntry { id: 5, parent: 5, name: ".".into(), flags: FLAG_DIR, size: 0, alloc: 0, modified: ft }], 5);
+            ix.scanned_at = ft;
+            let text = summary_indexed(&ix, 0);
+            assert!(text.contains(&format!("({local} 스캔")) && text.contains(&format!("수정일 {local}")), "{text}");
+        }
+        assert!(row(&EntryInfo { name: "a".into(), path: "C:\\a".into(), is_dir: false, size: 1, alloc: 0, modified: 0, files: 0, hidden: false, system: false, reparse: false }, true).contains("| - | - |"));
     }
 
     #[test]

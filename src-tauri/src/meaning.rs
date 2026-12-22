@@ -540,7 +540,7 @@ impl Today {
 }
 
 /// Local time minus UTC at `now` (FILETIME ticks); 0 when Windows cannot tell.
-fn local_offset(now: i64) -> i64 {
+pub(crate) fn local_offset(now: i64) -> i64 {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
     let utc = FILETIME { dwLowDateTime: now as u32, dwHighDateTime: (now >> 32) as u32 };
