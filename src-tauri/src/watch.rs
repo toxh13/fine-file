@@ -24,7 +24,7 @@
 use crate::index::{Index, Meta, RawEntry, FLAG_DELETED, FLAG_DIR, FLAG_NOT_LINK, FLAG_REPARSE, ROOT};
 use crate::scan::walk;
 use crate::win;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::fs::MetadataExt;
@@ -449,6 +449,7 @@ impl Worker {
         let mut modified = HashSet::new();
         let mut old = None;
         let mut due: Option<Instant> = None;
+        let mut noted = Noted::default();
         let mut target = self.target.get();
         let mut cancels = Cancels::default();
         // A root comes with its read started (`run`, `reopen`); one without
@@ -535,27 +536,30 @@ impl Worker {
                 let now = next_chunk(&mut batch, &mut modified);
                 // What did not fit is due straight away.
                 due = (!batch.is_empty()).then(Instant::now);
-                match self.flush(shared, *unit, now) {
+                match self.flush(shared, *unit, now, &mut noted) {
                     Some(later) if !later.is_empty() => {
-                        batch.extend(later);
+                        // Before what still waits: a rename in there is of what these name now.
+                        batch.splice(0..0, later);
                         due.get_or_insert_with(|| Instant::now() + COALESCE);
                     }
                     Some(_) => {}
                     None => return End::Broken,
                 }
+                noted.age(batch.is_empty());
             }
         }
     }
 
     /// Applies a batch. Returns changes to look at again with the next batch
-    /// (folders that turned up without their contents), or None after a panic.
-    fn flush(&self, shared: &RwLock<Index>, unit: u64, changes: Vec<Change>) -> Option<Vec<Change>> {
+    /// (folders that turned up without their contents, changes in a folder
+    /// renamed since), or None after a panic. `noted`: see `Noted`.
+    fn flush(&self, shared: &RwLock<Index>, unit: u64, changes: Vec<Change>, noted: &mut Noted) -> Option<Vec<Change>> {
         let prep = prepare(&changes, unit);
         let mut ix = shared.write().unwrap_or_else(PoisonError::into_inner);
         // Caught while the lock is still held, so a panic cannot poison it
         // for every command that reads this drive.
         let done = catch_unwind(AssertUnwindSafe(|| {
-            let out = apply(&mut ix, &changes, prep, unit);
+            let out = apply(&mut ix, &changes, prep, unit, noted);
             if ix.wants_compact() {
                 ix.compact();
             }
@@ -1091,6 +1095,85 @@ fn inside_any(dirs: &HashSet<String>, path: &str) -> bool {
     p.match_indices('\\').any(|(at, _)| at + 1 < p.len() && dirs.contains(&p[..at]))
 }
 
+/// Paths told of as added or modified, for when a folder above them (or the
+/// path itself) is renamed after that: they were looked for under the old
+/// name, where they are not, or where something newer is by now, so they are
+/// looked at again under the new one. Kept from one batch to the next while a
+/// rename that came before the look may still be on its way (`age`).
+#[derive(Default)]
+struct Noted(BTreeMap<String, Note>);
+
+struct Note {
+    change: Change,
+    /// Not there when it was looked for.
+    missing: bool,
+    /// Noted in the batch being applied.
+    fresh: bool,
+    /// Under a new name since: to be looked at again.
+    moved: bool,
+}
+
+impl Noted {
+    /// `Change::Added` (which has a folder walked) stays over a later `Modified`.
+    fn note(&mut self, change: Change, missing: bool) {
+        let (Change::Added(p) | Change::Modified(p)) = &change else { return };
+        let key = p.to_ascii_lowercase();
+        if let Change::Modified(_) = change
+            && let Some(n) = self.0.get_mut(&key)
+        {
+            n.missing |= missing;
+            n.fresh = true;
+            return;
+        }
+        self.0.insert(key, Note { change, missing, fresh: true, moved: false });
+    }
+
+    /// Takes out what is noted at `path` and below it.
+    fn take(&mut self, path: &str) -> Vec<Note> {
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let key = path.to_ascii_lowercase();
+        let mut out: Vec<Note> = self.0.remove(&key).into_iter().collect();
+        // `]` is the character after `\`.
+        let (from, to) = (format!("{key}\\"), format!("{key}]"));
+        let below: Vec<String> = self.0.range(from..to).map(|(k, _)| k.clone()).collect();
+        out.extend(below.iter().filter_map(|k| self.0.remove(k)));
+        out
+    }
+
+    /// What is noted at `old` and below it, taken out of there to be put
+    /// back under `new` (`Apply::follow`).
+    fn take_moved(&mut self, old: &str, new: &str) -> Vec<Note> {
+        let mut out = self.take(old);
+        // Whatever was called `new` before is gone.
+        self.take(new);
+        for n in &mut out {
+            let (Change::Added(p) | Change::Modified(p)) = &mut n.change else { continue };
+            *p = format!("{new}{}", &p[old.len()..]);
+            n.moved = true;
+        }
+        out
+    }
+
+    /// The changes to look at again under their new names.
+    fn again(&mut self) -> Vec<Change> {
+        let keys: Vec<String> = self.0.iter().filter(|(_, n)| n.moved).map(|(k, _)| k.clone()).collect();
+        keys.iter().filter_map(|k| self.0.remove(k)).map(|n| n.change).collect()
+    }
+
+    /// After a batch. With more waiting (`caught_up` false) the renames may
+    /// be in there; else only one that came after the batch was closed but
+    /// before its paths were looked for is still to come, in the next batch.
+    fn age(&mut self, caught_up: bool) {
+        self.0.retain(|_, n| {
+            let keep = !caught_up || (n.fresh && n.missing);
+            n.fresh = false;
+            keep
+        });
+    }
+}
+
 /// Disk state of the batch's paths and the contents of new folders, read
 /// before the index is locked.
 struct Prepared {
@@ -1134,6 +1217,11 @@ fn prepare(changes: &[Change], unit: u64) -> Prepared {
             for e in &mut below {
                 e.alloc = alloc_of(e.size, unit);
             }
+            // Renamed away while it was walked: what was found is of no use.
+            let now = stat(&r, unit);
+            if !matches!(now, Disk::Found(_)) {
+                disk.insert(r.clone(), now);
+            }
             (r, below)
         })
         .collect();
@@ -1160,7 +1248,8 @@ struct Applied {
     /// Folders removed, or renamed or moved away, by their old paths; none
     /// lies inside another.
     removed: Vec<String>,
-    /// New folders that went in without their contents; walked next batch.
+    /// New folders that went in without their contents, walked next batch,
+    /// and changes to look at again under a new name (`Noted`).
     later: Vec<Change>,
     /// A counted hard link was removed: its file may still be on disk
     /// through another name, which the totals leave out.
@@ -1170,7 +1259,7 @@ struct Applied {
 /// Applies changes in order, each checked against what the disk shows now,
 /// so a burst such as "create temp, write, rename over the old file" ends
 /// in the right state even though its middle steps are long gone.
-fn apply(ix: &mut Index, changes: &[Change], prep: Prepared, unit: u64) -> Applied {
+fn apply(ix: &mut Index, changes: &[Change], prep: Prepared, unit: u64, noted: &mut Noted) -> Applied {
     let roots: HashSet<String> = prep.walks.iter().map(|(p, _)| p.to_ascii_lowercase()).collect();
     let mut walks: HashMap<String, Vec<RawEntry>> = prep.walks.into_iter().collect();
     let links = ix.linked_removed();
@@ -1180,6 +1269,7 @@ fn apply(ix: &mut Index, changes: &[Change], prep: Prepared, unit: u64) -> Appli
         listings: prep.listings,
         unit,
         roots,
+        noted,
         touched: HashSet::new(),
         later: Vec::new(),
         gone: Vec::new(),
@@ -1191,12 +1281,23 @@ fn apply(ix: &mut Index, changes: &[Change], prep: Prepared, unit: u64) -> Appli
     let mut seen = HashSet::new();
     for c in changes {
         match c {
-            Change::Added(p) if !a.is_new(p) => match walks.remove(p) {
-                Some(below) => a.place(p, below),
-                None => a.upsert(p),
-            },
-            Change::Removed(p) if !a.is_new(p) => a.removed(p),
-            Change::Modified(p) if seen.insert(p.as_str()) => modified.push(p),
+            Change::Added(p) if !a.is_new(p) => {
+                match walks.remove(p) {
+                    Some(below) => a.place(p, below),
+                    None => a.upsert(p),
+                }
+                a.note(c);
+            }
+            Change::Removed(p) if !a.is_new(p) => {
+                a.noted.take(p);
+                a.removed(p);
+            }
+            Change::Modified(p) if !a.is_new(p) => {
+                a.note(c);
+                if seen.insert(p.as_str()) {
+                    modified.push(p);
+                }
+            }
             Change::Renamed(o, n) => a.renamed(o, n),
             _ => {}
         }
@@ -1210,6 +1311,8 @@ fn apply(ix: &mut Index, changes: &[Change], prep: Prepared, unit: u64) -> Appli
     for dir in std::mem::take(&mut a.prune) {
         a.prune_gone(&dir);
     }
+    let again = a.noted.again();
+    a.later.extend(again);
     let (removed, too_many) = outermost(std::mem::take(&mut a.gone));
     let full = a.touched.len() > MAX_DIRS || too_many;
     let mut dirs: Vec<String> = if full { Vec::new() } else { a.touched.iter().map(|&n| a.ix.path_of(n)).collect() };
@@ -1246,6 +1349,7 @@ struct Apply<'a> {
     unit: u64,
     /// Folders walked for this batch, ASCII-lowercased (`inside_any`).
     roots: HashSet<String>,
+    noted: &'a mut Noted,
     /// Folders whose listing changed.
     touched: HashSet<u32>,
     later: Vec<Change>,
@@ -1268,6 +1372,19 @@ impl Apply<'_> {
 
     fn touch(&mut self, n: u32) {
         self.touched.insert(n);
+    }
+
+    fn note(&mut self, c: &Change) {
+        let (Change::Added(p) | Change::Modified(p)) = c else { return };
+        let missing = !matches!(self.look(p), Disk::Found(_));
+        self.noted.note(c.clone(), missing);
+    }
+
+    /// Has the folder at `p` walked with the next batch.
+    fn walk_later(&mut self, p: &str) {
+        let c = Change::Added(p.to_string());
+        self.note(&c);
+        self.later.push(c);
     }
 
     /// A count or size changed in `n`, so every folder up to the root lists
@@ -1301,7 +1418,7 @@ impl Apply<'_> {
         let parent = self.folder(parent_path)?;
         let n = self.ix.insert(parent, name, meta)?;
         self.touch_up(parent);
-        self.later.push(Change::Added(path.to_string()));
+        self.walk_later(path);
         Some(n)
     }
 
@@ -1336,7 +1453,7 @@ impl Apply<'_> {
                 if self.ix.insert(parent, name, meta).is_some() {
                     self.touch_up(parent);
                     if is_plain_dir(meta) {
-                        self.later.push(Change::Added(p.to_string()));
+                        self.walk_later(p);
                     }
                 }
             }
@@ -1407,23 +1524,56 @@ impl Apply<'_> {
     }
 
     fn renamed(&mut self, old: &str, new: &str) {
+        let notes = self.noted.take_moved(old, new);
         match (self.is_new(old), self.is_new(new)) {
             (true, true) => {}
             // Out of a new folder: the walk did not see it, so add it as it is now.
-            (true, false) => self.upsert(new),
+            (true, false) => self.arrived(new),
             // Into a new folder, whose walk has it.
             (false, true) => match self.ix.locate(old) {
                 Some(n) => self.drop_node(n),
                 None => self.unknown_gone(old),
             },
             (false, false) => match self.ix.locate(old) {
-                Some(n) => self.moved(n, new),
+                Some(n) => {
+                    self.moved(n, new);
+                    self.follow(notes, new);
+                }
                 // Never known (or renamed by this app already): take it as it is now.
                 None => {
-                    self.upsert(new);
+                    let known = self.ix.locate(new).is_some();
+                    self.arrived(new);
+                    if known {
+                        self.follow(notes, new);
+                    }
                     self.unknown_gone(old);
                 }
             },
+        }
+    }
+
+    /// Something the index did not have came to be at `p` by a rename.
+    fn arrived(&mut self, p: &str) {
+        self.upsert(p);
+        self.note(&Change::Added(p.to_string()));
+    }
+
+    /// What was told of a folder and what is in it before it was renamed to
+    /// `new` (`Noted::take_moved`) is looked at again there: all of it with a
+    /// walk when the folder itself was new, since what the index has below
+    /// it, if anything, is of another folder that has the old name now.
+    fn follow(&mut self, notes: Vec<Note>, new: &str) {
+        let is_dir = self.ix.locate(new).is_some_and(|n| self.ix.nodes[n as usize].flags & FLAG_DIR != 0);
+        if !is_dir {
+            return;
+        }
+        let whole = notes.iter().any(|n| matches!(&n.change, Change::Added(p) if p.len() == new.len()));
+        for n in notes {
+            let (Change::Added(p) | Change::Modified(p)) = &n.change else { continue };
+            // `moved` looked at the folder itself just now.
+            if whole == (p.len() == new.len()) {
+                self.noted.0.insert(p.to_ascii_lowercase(), n);
+            }
         }
     }
 
@@ -1459,8 +1609,8 @@ impl Apply<'_> {
                 self.drop_node(n);
                 self.upsert(new);
             }
-            // Moved on again; the change that did it comes later.
-            _ => {}
+            // Moved on again; the change that did it comes later, maybe to a folder above it.
+            _ => self.note(&Change::Modified(new.to_string())),
         }
     }
 }
@@ -1721,8 +1871,12 @@ mod tests {
     }
 
     fn run(ix: &mut Index, changes: Vec<Change>) -> Applied {
+        run_noting(ix, changes, &mut Noted::default())
+    }
+
+    fn run_noting(ix: &mut Index, changes: Vec<Change>, noted: &mut Noted) -> Applied {
         let prep = prepare(&changes, 0);
-        apply(ix, &changes, prep, 0)
+        apply(ix, &changes, prep, 0, noted)
     }
 
     #[test]
@@ -1851,6 +2005,106 @@ mod tests {
         assert_eq!(t.size(&ix, ""), Some(15));
         assert_eq!(t.size(&ix, "new\\inner\\x.bin"), Some(7));
         assert_eq!(ix.search("y.bin", None, 10).0, 1);
+    }
+
+    /// `run`, then the batches that follow from it, as the watcher does.
+    fn settle(ix: &mut Index, changes: Vec<Change>) {
+        let mut next = changes;
+        for _ in 0..5 {
+            next = run(ix, next).later;
+            if next.is_empty() {
+                return;
+            }
+        }
+        panic!("still changes to apply: {next:?}");
+    }
+
+    #[test]
+    fn a_folder_renamed_right_after_it_was_filled_keeps_its_files() {
+        use Change::*;
+        let t = Tree::new("filled");
+        t.write("tmp\\old.bin", 1);
+        let mut ix = t.index();
+        t.write("tmp\\old.bin", 5);
+        t.write("tmp\\f.bin", 7);
+        t.write("tmp\\sub\\g.bin", 20);
+        std::fs::rename(t.root.join("tmp"), t.root.join("mid")).unwrap();
+        std::fs::rename(t.root.join("mid"), t.root.join("final")).unwrap();
+        settle(
+            &mut ix,
+            vec![
+                Modified(t.path("tmp\\old.bin")),
+                Added(t.path("tmp\\f.bin")),
+                Added(t.path("tmp\\sub")),
+                Added(t.path("tmp\\sub\\g.bin")),
+                Modified(t.path("tmp")),
+                Renamed(t.path("tmp"), t.path("mid")),
+                Renamed(t.path("mid"), t.path("final")),
+            ],
+        );
+        assert_eq!(t.size(&ix, "final\\f.bin"), Some(7));
+        assert_eq!(t.size(&ix, "final\\old.bin"), Some(5));
+        assert_eq!(t.size(&ix, "final\\sub\\g.bin"), Some(20));
+        assert_eq!(t.size(&ix, ""), Some(32));
+        assert_eq!(ix.nodes[ROOT as usize].files, 3);
+    }
+
+    #[test]
+    fn a_folder_renamed_before_it_was_walked_is_walked_under_its_new_name() {
+        use Change::*;
+        let t = Tree::new("unwalked");
+        let mut ix = t.index();
+        // It came by a rename the index knew nothing of: it goes in empty, to be walked next.
+        t.write("b\\x.bin", 9);
+        let out = run(&mut ix, vec![Renamed(t.path("a"), t.path("b"))]);
+        assert_eq!(out.later, [Added(t.path("b"))]);
+        std::fs::rename(t.root.join("b"), t.root.join("c")).unwrap();
+        let mut next = out.later;
+        next.push(Renamed(t.path("b"), t.path("c")));
+        settle(&mut ix, next);
+        assert_eq!(t.size(&ix, "c\\x.bin"), Some(9));
+        assert_eq!(t.size(&ix, ""), Some(9));
+    }
+
+    #[test]
+    fn a_rename_in_the_next_batch_still_finds_what_was_added_before_it() {
+        use Change::*;
+        let t = Tree::new("cut");
+        t.write("tmp\\old.bin", 1);
+        let mut ix = t.index();
+        t.write("tmp\\f.bin", 7);
+        std::fs::rename(t.root.join("tmp"), t.root.join("final")).unwrap();
+        let mut noted = Noted::default();
+        assert!(run_noting(&mut ix, vec![Added(t.path("tmp\\f.bin"))], &mut noted).later.is_empty());
+        noted.age(true);
+        let out = run_noting(&mut ix, vec![Renamed(t.path("tmp"), t.path("final"))], &mut noted);
+        assert_eq!(out.later, [Added(t.path("final\\f.bin"))]);
+        noted.age(true);
+        run_noting(&mut ix, out.later, &mut noted);
+        assert_eq!(t.size(&ix, "final"), Some(8));
+        // Nothing is kept once no rename can still be about it.
+        noted.age(true);
+        assert!(noted.0.is_empty());
+        run_noting(&mut ix, vec![Added(t.path("nope.txt"))], &mut noted);
+        noted.age(true);
+        assert_eq!(noted.0.len(), 1);
+        noted.age(true);
+        assert!(noted.0.is_empty());
+    }
+
+    #[test]
+    fn a_folder_name_used_twice_in_a_batch_keeps_both_apart() {
+        use Change::*;
+        let t = Tree::new("twice");
+        let mut ix = t.index();
+        t.write("tmp\\one.bin", 1);
+        std::fs::rename(t.root.join("tmp"), t.root.join("a")).unwrap();
+        t.write("tmp\\two.bin", 20);
+        settle(&mut ix, vec![Added(t.path("tmp")), Renamed(t.path("tmp"), t.path("a")), Added(t.path("tmp"))]);
+        assert_eq!(t.size(&ix, "a\\one.bin"), Some(1));
+        assert!(t.size(&ix, "a\\two.bin").is_none());
+        assert_eq!(t.size(&ix, "tmp\\two.bin"), Some(20));
+        assert_eq!(t.size(&ix, ""), Some(21));
     }
 
     #[test]
