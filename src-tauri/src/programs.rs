@@ -7,8 +7,9 @@
 //!   HKCU, without system components, updates and hotfixes (SystemComponent,
 //!   ParentKeyName, ReleaseType) and entries without a name; Store apps from
 //!   `Get-AppxPackage` (Windows' own PowerShell, hidden, with a time limit),
-//!   without frameworks and Windows' own packages. When that fails, the list
-//!   has no Store apps.
+//!   without frameworks and Windows' own packages. When that fails, the last
+//!   list stands in; without one the list has no Store apps and says so, and
+//!   no leftovers are looked for.
 //! - Size: what the index measured for the program's own folder (its
 //!   InstallLocation, else the folder of its icon or uninstaller) on a
 //!   scanned drive, else its own estimate (EstimatedSize). A folder many
@@ -115,6 +116,7 @@ const NOT_REMOVABLE: &str = "Windows가 지우지 못하게 한 앱이에요";
 const NO_POWERSHELL: &str = "Windows PowerShell을 실행할 수 없어요";
 const STORE_SLOW: &str = "Store 앱 목록을 받아 오는 데 너무 오래 걸려서 그만뒀어요";
 const STORE_FAILED: &str = "Store 앱 목록을 받아 오지 못했어요";
+const NEED_STORE: &str = "Store 앱 목록이 없어서 어느 폴더가 지운 프로그램의 것이고 어느 폴더가 Store 앱의 것인지 가릴 수 없어요";
 const REMOVE_FAILED: &str = "앱을 지우지 못했어요";
 const NO_PREFETCH: &str = "남은 기록이 없어요. Windows가 이 PC에서는 기록하지 않는 것일 수 있어요";
 const NO_ADMIN: &str = "관리자 모드가 꺼져 있어요";
@@ -154,6 +156,8 @@ pub struct Program {
 #[derive(Serialize, Clone, Debug)]
 pub struct ProgramList {
     pub programs: Vec<Program>,
+    /// The Store apps could not be listed, now or before.
+    pub store_error: Option<String>,
     /// The Prefetch records were asked for, but could not be read.
     pub prefetch_error: Option<String>,
 }
@@ -179,21 +183,23 @@ pub async fn programs_list(with_prefetch: bool, state: tauri::State<'_, crate::A
     let (prefetch, prefetch_error) = read.map_or_else(|why| (Vec::new(), Some(why)), |runs| (runs, None));
     crate::blocking(move || {
         let evidence = Evidence { launches: launches(), prefetch: prefetch_map(&prefetch), access_kept: last_access_kept() };
-        let mut programs: Vec<Program> = installed(&Indexes::of(all), &evidence, STORE_FRESH).into_iter().map(|f| f.program).collect();
+        let (found, store_error) = installed(&Indexes::of(all), &evidence, store_or_last(STORE_FRESH).map(|(_, apps)| apps));
+        let mut programs: Vec<Program> = found.into_iter().map(|f| f.program).collect();
         programs.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-        ProgramList { programs, prefetch_error }
+        ProgramList { programs, store_error, prefetch_error }
     })
     .await
 }
 
-/// What `programs_list` lists (Uninstall keys and Store apps, a Store list
-/// up to `store_kept` old), measured against the indexes.
-fn installed(indexes: &Indexes, evidence: &Evidence, store_kept: Duration) -> Vec<Found> {
+/// What `programs_list` lists (Uninstall keys and the Store apps `store`),
+/// measured against the indexes, and why the Store apps are not in it.
+fn installed(indexes: &Indexes, evidence: &Evidence, store: Result<Vec<Appx>, String>) -> (Vec<Found>, Option<String>) {
     let places = Places::now();
     let mut found = registry_programs(&places, false);
-    found.extend(store_apps(store_kept).unwrap_or_default().into_iter().map(|a| store_found(a, &places)));
+    let (apps, store_error) = store.map_or_else(|why| (Vec::new(), Some(why)), |apps| (apps, None));
+    found.extend(apps.into_iter().map(|a| store_found(a, &places)));
     measure_all(&mut found, indexes, evidence);
-    found
+    (found, store_error)
 }
 
 /// An installed program as a search hit or a folder names it ("제거
@@ -321,7 +327,7 @@ fn store_listed(at: Instant, apps: Vec<Appx>, places: &Places) -> Vec<Listed> {
 /// file times are read. The Store list of the last ten minutes will do,
 /// made now when there is none (PowerShell takes seconds).
 pub(crate) fn placed(all: Vec<Shared>) -> Vec<Placed> {
-    placed_with(all, store_list(STORE_KEPT).ok())
+    placed_with(all, store_or_last(STORE_KEPT).ok())
 }
 
 fn placed_with(all: Vec<Shared>, store: Option<(Instant, Vec<Appx>)>) -> Vec<Placed> {
@@ -1079,16 +1085,37 @@ fn store_list_now() -> Option<(Instant, Vec<Appx>)> {
     last
 }
 
+/// `store_list` for what is shown: when no list can be made now (a busy
+/// PC, a time limit), the last good one, however old.
+fn store_or_last(kept: Duration) -> Result<(Instant, Vec<Appx>), String> {
+    let listed = store_list(kept);
+    or_last(listed, STORE.lock().unwrap_or_else(PoisonError::into_inner).clone())
+}
+
+fn or_last<T>(listed: Result<T, String>, last: Option<T>) -> Result<T, String> {
+    listed.or_else(|why| last.ok_or(why))
+}
+
 fn list_store() -> Result<Vec<Appx>, String> {
     let ps = powershell().ok_or(NO_POWERSHELL)?;
     let ran = run_hidden(&ps, &["-NoProfile", "-NonInteractive", "-Command", STORE_LIST], STORE_LIMIT, true)?;
+    store_answer(&ran)
+}
+
+/// The apps PowerShell listed.
+fn store_answer(ran: &Ran) -> Result<Vec<Appx>, String> {
     if !ran.done {
         return Err(STORE_SLOW.into());
     }
     if ran.code != Some(0) {
         return Err(format!("{STORE_FAILED} (종료 코드 {})", ran.code.map_or("-".into(), |c| c.to_string())));
     }
-    Ok(parse_appx(&ran.out))
+    let apps = parse_appx(&ran.out);
+    // Nothing at all is an account without such apps; output cut short, or an error in its place, is no list.
+    // (`#< CLIXML` is PowerShell's progress, not an error.)
+    let failed = !ran.err.trim().is_empty() && !ran.err.starts_with("#< CLIXML");
+    let unread = failed || !ran.out.trim_start_matches('\u{feff}').trim().is_empty();
+    if apps.is_empty() && unread { Err(STORE_FAILED.into()) } else { Ok(apps) }
 }
 
 /// Windows' own PowerShell, never one found on PATH.
@@ -2090,12 +2117,16 @@ fn own_folders() -> Vec<String> {
 }
 
 fn find_leftovers(indexes: &Indexes) -> Result<Vec<Leftover>, String> {
-    let places = Places::now();
+    leftovers_with(&Places::now(), indexes, store_or_last(STORE_FRESH).map(|(_, apps)| apps))
+}
+
+fn leftovers_with(places: &Places, indexes: &Indexes, store: Result<Vec<Appx>, String>) -> Result<Vec<Leftover>, String> {
     // System components and updates say whose a folder is too (WSL, parts of drivers).
-    let mut found = registry_programs(&places, true);
-    // A Store app's name accounts for a folder too; without the list, a few more look left behind.
-    found.extend(store_apps(STORE_FRESH).unwrap_or_default().into_iter().map(|a| store_found(a, &places)));
-    let owners = Owners::of(&found, &places);
+    let mut found = registry_programs(places, true);
+    // A Store app's name accounts for a folder too: without the list, nobody can say which folders are such an app's.
+    let store = store.map_err(|why| format!("{NEED_STORE} ({why})"))?;
+    found.extend(store.into_iter().map(|a| store_found(a, places)));
+    let owners = Owners::of(&found, places);
     let own = own_folders();
     let now = crate::index::now_filetime();
     let mut out = Vec::new();
@@ -2712,6 +2743,58 @@ mod tests {
         assert_eq!(manifest_name(xml).as_deref(), Some("Tom & Jerry"));
         assert_eq!(manifest_name("<Properties><DisplayName>ms-resource:AppName</DisplayName></Properties>"), None);
         assert_eq!(manifest_name("<DisplayName>Outside</DisplayName>"), None);
+    }
+
+    #[test]
+    fn a_failed_store_list_is_not_an_empty_one() {
+        let failed = || Err::<Vec<Appx>, String>(STORE_SLOW.into());
+        // The last good list stands in for one that failed.
+        assert_eq!(or_last(Ok(2), Some(1)), Ok(2));
+        assert_eq!(or_last(Err("x".into()), Some(1)), Ok(1));
+        assert_eq!(or_last::<i32>(Err("x".into()), None), Err("x".into()));
+
+        // Without one the programs are listed all the same, with why the apps are not.
+        let ev = Evidence { launches: Vec::new(), prefetch: HashMap::new(), access_kept: false };
+        let none = Indexes(HashMap::new());
+        let app = parse_appx(r#"{"Name":"FfQuartzNotes","PackageFullName":"FfQuartzNotes_1.0.0.0_x64__abc","InstallLocation":null}"#);
+        let (all, why) = installed(&none, &ev, Ok(app.clone()));
+        assert!(why.is_none() && all.iter().any(|f| f.program.kind == "store"));
+        let (desktop, why) = installed(&none, &ev, failed());
+        assert_eq!((desktop.len(), why.as_deref()), (all.len() - 1, Some(STORE_SLOW)));
+
+        // What PowerShell says when it is cut short is no list either.
+        let ran = |out: &str, err: &str| Ran { code: Some(0), out: out.into(), err: err.into(), done: true };
+        assert_eq!(store_answer(&ran("", "")), Ok(Vec::new()), "no Store apps at all");
+        assert!(store_answer(&ran(r#"[{"Name":"A","#, "")).is_err());
+        assert!(store_answer(&ran("", "Get-AppxPackage : 0x80070005")).is_err());
+        assert_eq!(store_answer(&ran("", "#< CLIXML <Objs/>")), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn leftovers_need_the_store_list() {
+        let p = places();
+        let raw = |id, parent, name: &str, size| RawEntry { id, parent, name: name.into(), flags: if size == 0 { FLAG_DIR } else { 0 }, size, alloc: size, modified: 1 };
+        let ix = Index::build(
+            "C:",
+            "test",
+            0,
+            vec![
+                raw(1, 1, ".", 0),
+                raw(2, 1, "ProgramData", 0),
+                raw(3, 2, "FfQuartzNotes", 0),
+                raw(4, 3, "data.bin", 100 * MB),
+                raw(5, 2, "FfNobodysFolder", 0),
+                raw(6, 5, "data.bin", 100 * MB),
+            ],
+            1,
+        );
+        let indexes = Indexes(HashMap::from([("C:".to_string(), std::sync::Arc::new(std::sync::RwLock::new(ix)))]));
+        let paths = |l: Vec<Leftover>| l.into_iter().map(|l| l.path).collect::<Vec<_>>();
+        let app = parse_appx(r#"{"Name":"FfQuartzNotes","PackageFullName":"FfQuartzNotes_1.0.0.0_x64__abc","InstallLocation":null}"#);
+        assert_eq!(leftovers_with(&p, &indexes, Ok(app)).map(paths), Ok(vec![r"C:\ProgramData\FfNobodysFolder".to_string()]));
+        // Without the list the app's folder looked like nobody's too: which one that is, only the list says.
+        let got = leftovers_with(&p, &indexes, Err(STORE_SLOW.into())).map(paths);
+        assert!(got.as_ref().is_err_and(|e| e.contains(STORE_SLOW)), "{got:?}");
     }
 
     #[test]

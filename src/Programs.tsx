@@ -190,6 +190,8 @@ export function Programs({
   const [list, setList] = useState<Program[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
+  /** Why the list shown has no Store apps. */
+  const [storeError, setStoreError] = useState<string | null>(null);
   /** The list shown has Windows' Prefetch record in it (read through the admin session). */
   const [withPrefetch, setWithPrefetch] = useState(false);
   const [prefetchBusy, setPrefetchBusy] = useState(false);
@@ -205,6 +207,7 @@ export function Programs({
   /** Shows a list read, and says what of it could not be. */
   const show = useCallback((l: ProgramList, prefetch: boolean) => {
     setList(l.programs);
+    setStoreError(l.store_error);
     setWithPrefetch(prefetch && !l.prefetch_error);
     if (l.prefetch_error) {
       setPrefetchNote({ text: `Windows 미리 읽기 기록을 읽지 못해서, 그 기록 없이 보여 줘요: ${l.prefetch_error}`, error: true });
@@ -536,6 +539,11 @@ export function Programs({
                 <button className="v06-link" onClick={() => void reload()}>
                   다시 읽기
                 </button>
+              </div>
+            )}
+            {storeError && (
+              <div className="v04-error">
+                Microsoft Store 앱을 읽지 못해서 데스크톱 프로그램만 보여 줘요. "새로 고침"을 누르면 다시 읽어 봐요: {storeError}
               </div>
             )}
             {list === null && !listError && <p className="muted v04-intro">설치된 프로그램을 읽는 중…</p>}

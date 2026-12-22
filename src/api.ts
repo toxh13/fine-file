@@ -718,6 +718,8 @@ export interface ProgramRef {
 /** programs_list: the programs, and why a part of what it was asked to read is missing (null: nothing is). */
 export interface ProgramList {
   programs: Program[];
+  /** The Store apps could not be listed, so only desktop programs are here. */
+  store_error: string | null;
   /** The Prefetch record was asked for, but could not be read. */
   prefetch_error: string | null;
 }
