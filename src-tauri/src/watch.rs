@@ -93,6 +93,8 @@ const CANCEL_BURST: Duration = Duration::from_secs(1);
 /// Changes a watcher holds at most while a rescan runs (a path modified
 /// again and again counts once).
 const MAX_HELD: usize = 200_000;
+/// Paths kept at most for a rename that may still come (`Noted`).
+const MAX_NOTED: usize = MAX_HELD;
 /// Changes applied under one write lock at most. The rest follow straight
 /// away, each part under a lock of its own, so commands reading the drive
 /// get in between (a rescan can hand over MAX_HELD changes at once).
@@ -537,16 +539,13 @@ impl Worker {
                 let now = next_chunk(&mut batch, &mut modified);
                 // What did not fit is due straight away.
                 due = (!batch.is_empty()).then(Instant::now);
-                match self.flush(shared, *unit, now, &mut noted) {
-                    Some(later) if !later.is_empty() => {
-                        // Before what still waits: a rename in there is of what these name now.
-                        batch.splice(0..0, later);
-                        due.get_or_insert_with(|| Instant::now() + COALESCE);
-                    }
-                    Some(_) => {}
-                    None => return End::Broken,
+                let Some(later) = self.flush(shared, *unit, now, &mut noted) else { return End::Broken };
+                if requeue(&mut batch, later, &mut noted) {
+                    self.mark_stale(LOST);
                 }
-                noted.age(batch.is_empty());
+                if !batch.is_empty() {
+                    due.get_or_insert_with(|| Instant::now() + COALESCE);
+                }
             }
         }
     }
@@ -1112,14 +1111,22 @@ fn inside_any(dirs: &HashSet<String>, path: &str) -> bool {
 /// looked at again under the new one. Kept from one batch to the next while a
 /// rename that came before the look may still be on its way (`age`).
 #[derive(Default)]
-struct Noted(BTreeMap<String, Note>);
+struct Noted {
+    /// By ASCII-lowercased path.
+    notes: BTreeMap<String, Note>,
+    /// Keys of those under a new name since the batch began, to be looked at
+    /// again. Some may be gone, or noted anew.
+    moved: Vec<String>,
+    /// Counts batches (`age`).
+    batch: u64,
+}
 
 struct Note {
     change: Change,
     /// Not there when it was looked for.
     missing: bool,
-    /// Noted in the batch being applied.
-    fresh: bool,
+    /// The batch it was last noted in.
+    batch: u64,
     /// Under a new name since: to be looked at again.
     moved: bool,
 }
@@ -1130,26 +1137,26 @@ impl Noted {
         let (Change::Added(p) | Change::Modified(p)) = &change else { return };
         let key = p.to_ascii_lowercase();
         if let Change::Modified(_) = change
-            && let Some(n) = self.0.get_mut(&key)
+            && let Some(n) = self.notes.get_mut(&key)
         {
             n.missing |= missing;
-            n.fresh = true;
+            n.batch = self.batch;
             return;
         }
-        self.0.insert(key, Note { change, missing, fresh: true, moved: false });
+        self.notes.insert(key, Note { change, missing, batch: self.batch, moved: false });
     }
 
     /// Takes out what is noted at `path` and below it.
     fn take(&mut self, path: &str) -> Vec<Note> {
-        if self.0.is_empty() {
+        if self.notes.is_empty() {
             return Vec::new();
         }
         let key = path.to_ascii_lowercase();
-        let mut out: Vec<Note> = self.0.remove(&key).into_iter().collect();
+        let mut out: Vec<Note> = self.notes.remove(&key).into_iter().collect();
         // `]` is the character after `\`.
         let (from, to) = (format!("{key}\\"), format!("{key}]"));
-        let below: Vec<String> = self.0.range(from..to).map(|(k, _)| k.clone()).collect();
-        out.extend(below.iter().filter_map(|k| self.0.remove(k)));
+        let below: Vec<String> = self.notes.range(from..to).map(|(k, _)| k.clone()).collect();
+        out.extend(below.iter().filter_map(|k| self.notes.remove(k)));
         out
     }
 
@@ -1167,22 +1174,48 @@ impl Noted {
         out
     }
 
+    /// Notes what `take_moved` took out under its new name.
+    fn put_back(&mut self, n: Note) {
+        let (Change::Added(p) | Change::Modified(p)) = &n.change else { return };
+        let key = p.to_ascii_lowercase();
+        self.moved.push(key.clone());
+        self.notes.insert(key, n);
+    }
+
     /// The changes to look at again under their new names.
     fn again(&mut self) -> Vec<Change> {
-        let keys: Vec<String> = self.0.iter().filter(|(_, n)| n.moved).map(|(k, _)| k.clone()).collect();
-        keys.iter().filter_map(|k| self.0.remove(k)).map(|n| n.change).collect()
+        let mut keys = std::mem::take(&mut self.moved);
+        // A folder before what is in it.
+        keys.sort_unstable();
+        keys.retain(|k| self.notes.get(k).is_some_and(|n| n.moved));
+        keys.iter().filter_map(|k| self.notes.remove(k)).map(|n| n.change).collect()
     }
 
     /// After a batch. With more waiting (`caught_up` false) the renames may
     /// be in there; else only one that came after the batch was closed but
     /// before its paths were looked for is still to come, in the next batch.
     fn age(&mut self, caught_up: bool) {
-        self.0.retain(|_, n| {
-            let keep = !caught_up || (n.fresh && n.missing);
-            n.fresh = false;
-            keep
-        });
+        if caught_up {
+            let batch = self.batch;
+            self.notes.retain(|_, n| n.batch == batch && n.missing);
+        }
+        self.batch += 1;
     }
+}
+
+/// Has `later`, from the batch just applied, looked at with the next one.
+/// True when more was noted than is worth keeping and it was let go.
+fn requeue(batch: &mut Vec<Change>, later: Vec<Change>, noted: &mut Noted) -> bool {
+    // `later` itself holds no renames to wait for, and what it names is
+    // noted anew when it is looked at.
+    noted.age(batch.is_empty());
+    // Before what still waits: a rename in there is of what these name now.
+    batch.splice(0..0, later);
+    let full = noted.notes.len() > MAX_NOTED;
+    if full {
+        noted.notes.clear();
+    }
+    full
 }
 
 /// Disk state of the batch's paths and the contents of new folders, read
@@ -1610,7 +1643,7 @@ impl Apply<'_> {
             let (Change::Added(p) | Change::Modified(p)) = &n.change else { continue };
             // `moved` looked at the folder itself just now.
             if whole == (p.len() == new.len()) {
-                self.noted.0.insert(p.to_ascii_lowercase(), n);
+                self.noted.put_back(n);
             }
         }
     }
@@ -2122,12 +2155,80 @@ mod tests {
         assert_eq!(t.size(&ix, "final"), Some(8));
         // Nothing is kept once no rename can still be about it.
         noted.age(true);
-        assert!(noted.0.is_empty());
+        assert!(noted.notes.is_empty());
         run_noting(&mut ix, vec![Added(t.path("nope.txt"))], &mut noted);
         noted.age(true);
-        assert_eq!(noted.0.len(), 1);
+        assert_eq!(noted.notes.len(), 1);
         noted.age(true);
-        assert!(noted.0.is_empty());
+        assert!(noted.notes.is_empty());
+    }
+
+    #[test]
+    fn what_is_looked_at_again_does_not_keep_every_path_noted() {
+        use Change::*;
+        let t = Tree::new("unpacked");
+        let mut ix = t.index();
+        let mut noted = Noted::default();
+        let mut batch = Vec::new();
+        // A program that goes on unpacking: in every batch a folder the index
+        // did not hear of, to be walked with the next one.
+        for i in 0..8 {
+            t.write(&format!("d{i}\\f.bin"), 1);
+            batch.push(Added(t.path(&format!("d{i}\\f.bin"))));
+            let out = run_noting(&mut ix, std::mem::take(&mut batch), &mut noted);
+            assert_eq!(out.later, [Added(t.path(&format!("d{i}")))]);
+            assert!(!requeue(&mut batch, out.later, &mut noted));
+            assert_eq!(batch.len(), 1);
+            assert!(noted.notes.is_empty(), "{} noted after batch {i}", noted.notes.len());
+        }
+        settle(&mut ix, batch);
+        assert_eq!(t.size(&ix, ""), Some(8));
+        // With changes still waiting, a rename may be among them: all are kept.
+        run_noting(&mut ix, vec![Modified(t.path("d0\\f.bin"))], &mut noted);
+        let mut batch = vec![Renamed(t.path("d0"), t.path("e"))];
+        assert!(!requeue(&mut batch, vec![Added(t.path("d1"))], &mut noted));
+        assert_eq!(batch, [Added(t.path("d1")), Renamed(t.path("d0"), t.path("e"))]);
+        assert_eq!(noted.notes.len(), 1);
+    }
+
+    #[test]
+    fn too_many_noted_paths_are_let_go_and_told_of() {
+        let fill = |n: usize| {
+            let mut noted = Noted::default();
+            (0..n).for_each(|i| noted.note(Change::Added(format!("C:\\d\\{i}")), false));
+            noted
+        };
+        let waiting = || vec![Change::Removed("C:\\x".into())];
+        let mut full = fill(MAX_NOTED);
+        assert!(!requeue(&mut waiting(), Vec::new(), &mut full));
+        assert_eq!(full.notes.len(), MAX_NOTED);
+        full.note(Change::Added("C:\\d\\more".into()), false);
+        assert!(requeue(&mut waiting(), Vec::new(), &mut full));
+        assert!(full.notes.is_empty());
+        // Nothing is lost when they are of no use any more.
+        assert!(!requeue(&mut Vec::new(), Vec::new(), &mut fill(MAX_NOTED + 1)));
+    }
+
+    #[test]
+    fn only_what_moved_is_looked_at_again() {
+        use Change::*;
+        let mut noted = Noted::default();
+        noted.note(Added("C:\\other\\one".into()), false);
+        for p in ["C:\\a\\Two", "C:\\a\\One", "C:\\a\\gone", "C:\\a\\new"] {
+            noted.note(Added(p.into()), false);
+        }
+        for (old, new) in [("C:\\a", "C:\\b"), ("C:\\b", "C:\\c")] {
+            for n in noted.take_moved(old, new) {
+                noted.put_back(n);
+            }
+        }
+        // Told of again since: removed, and made anew.
+        noted.take("C:\\c\\gone");
+        noted.note(Added("C:\\c\\new".into()), false);
+        assert_eq!(noted.again(), [Added("C:\\c\\One".into()), Added("C:\\c\\Two".into())]);
+
+        assert!(noted.again().is_empty());
+        assert_eq!(noted.notes.len(), 2);
     }
 
     #[test]
