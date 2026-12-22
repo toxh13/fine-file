@@ -1417,63 +1417,78 @@ const ODD_NAME: &str = "이름이 점(.)이나 공백으로 끝나는 항목은 
 async fn trash_paths(paths: Vec<String>, app: AppHandle, state: State<'_, AppState>) -> Result<TrashResult, String> {
     let shared: HashMap<String, Shared> =
         paths.iter().filter_map(|p| drive_of(p)).filter_map(|d| state.get(&d).map(|s| (d, s))).collect();
-    let (result, changed) = blocking(move || {
-        let mut result = TrashResult { moved: Vec::new(), failed: Vec::new(), missing: Vec::new() };
-        let mut changed = HashSet::new();
-        for p in paths {
-            if !win::has_recycle_bin(&p) {
-                result.failed.push((p, NO_RECYCLE_BIN.into()));
-                continue;
-            }
-            // The shell takes `abc.` for `abc` and would put that one in the bin.
-            if !win::shell_can_name(Path::new(&p)) {
-                result.failed.push((p, ODD_NAME.into()));
-                continue;
-            }
-            // On a disk that has a Recycle Bin, Windows still deletes for good (after its
-            // own prompt) when the bin is switched off or the item is bigger than the bin.
-            let policy = win::recycle_policy(&p);
-            if policy.nuke {
-                result.failed.push((p, BIN_DISABLED.into()));
-                continue;
-            }
-            let size = drive_of(&p)
-                .and_then(|d| shared.get(&d))
-                .and_then(|s| {
-                    let ix = s.read().unwrap();
-                    ix.find(&p).map(|n| ix.nodes[n as usize].size)
-                })
-                .or_else(|| std::fs::symlink_metadata(&p).ok().filter(|m| m.is_file()).map(|m| m.len()));
-            if let (Some(size), Some(max)) = (size, policy.max_bytes)
-                && size > max
-            {
-                result.failed.push((p, format!("{BIN_TOO_SMALL} (휴지통 최대 {}MB)", max >> 20)));
-                continue;
-            }
-            // The shell's own words are English and name nothing: what the probe
-            // finds is said instead, also where it claims success and leaves the item.
-            let gone = trash::delete(&p).is_ok() && purge::is_gone(Path::new(&p));
-            if !gone {
-                let why = plans::why_not_recycled(Path::new(&p)).unwrap_or_else(|| plans::NOT_RECYCLED.into());
-                result.failed.push((p, why));
-                continue;
-            }
-            if let Some((d, s)) = drive_of(&p).and_then(|d| shared.get(&d).map(|s| (d, s))) {
-                let mut ix = s.write().unwrap();
-                if let Some(n) = ix.find(&p) {
-                    ix.remove(n);
-                    changed.insert(d);
-                }
-            }
-            result.moved.push(p);
-        }
-        (result, changed)
-    })
-    .await?;
+    // Asked of each item once nothing is in its way.
+    let bin = |p: &Path| trash::delete(p).is_ok();
+    let (result, changed) = blocking(move || trash_each(paths, &shared, bin)).await?;
     for d in changed {
         save_later(&app, d);
     }
     Ok(result)
+}
+
+/// `trash_paths` for each of `paths` in turn, and the drives whose index
+/// changed. `bin` sends an item to the Recycle Bin and says whether that
+/// went well; tests keep the real one out of it.
+fn trash_each(paths: Vec<String>, shared: &HashMap<String, Shared>, bin: impl Fn(&Path) -> bool) -> (TrashResult, HashSet<String>) {
+    let mut result = TrashResult { moved: Vec::new(), failed: Vec::new(), missing: Vec::new() };
+    let mut changed = HashSet::new();
+    // What went so far, in lower case.
+    let mut went = HashSet::new();
+    let key = |p: &Path| p.to_string_lossy().to_lowercase();
+    for p in paths {
+        // Picked along with a folder it is in (search results show both): it went with that one.
+        if Path::new(&p).ancestors().skip(1).any(|a| went.contains(&key(a))) && purge::is_gone(Path::new(&p)) {
+            result.moved.push(p);
+            continue;
+        }
+        if !win::has_recycle_bin(&p) {
+            result.failed.push((p, NO_RECYCLE_BIN.into()));
+            continue;
+        }
+        // The shell takes `abc.` for `abc` and would put that one in the bin.
+        if !win::shell_can_name(Path::new(&p)) {
+            result.failed.push((p, ODD_NAME.into()));
+            continue;
+        }
+        // On a disk that has a Recycle Bin, Windows still deletes for good (after its
+        // own prompt) when the bin is switched off or the item is bigger than the bin.
+        let policy = win::recycle_policy(&p);
+        if policy.nuke {
+            result.failed.push((p, BIN_DISABLED.into()));
+            continue;
+        }
+        let size = drive_of(&p)
+            .and_then(|d| shared.get(&d))
+            .and_then(|s| {
+                let ix = s.read().unwrap();
+                ix.find(&p).map(|n| ix.nodes[n as usize].size)
+            })
+            .or_else(|| std::fs::symlink_metadata(&p).ok().filter(|m| m.is_file()).map(|m| m.len()));
+        if let (Some(size), Some(max)) = (size, policy.max_bytes)
+            && size > max
+        {
+            result.failed.push((p, format!("{BIN_TOO_SMALL} (휴지통 최대 {}MB)", max >> 20)));
+            continue;
+        }
+        // The shell's own words are English and name nothing: what the probe
+        // finds is said instead, also where it claims success and leaves the item.
+        let gone = bin(Path::new(&p)) && purge::is_gone(Path::new(&p));
+        if !gone {
+            let why = plans::why_not_recycled(Path::new(&p)).unwrap_or_else(|| plans::NOT_RECYCLED.into());
+            result.failed.push((p, why));
+            continue;
+        }
+        if let Some((d, s)) = drive_of(&p).and_then(|d| shared.get(&d).map(|s| (d, s))) {
+            let mut ix = s.write().unwrap();
+            if let Some(n) = ix.find(&p) {
+                ix.remove(n);
+                changed.insert(d);
+            }
+        }
+        went.insert(key(Path::new(&p)));
+        result.moved.push(p);
+    }
+    (result, changed)
 }
 
 /// The size map of an indexed folder (see mapview.rs).
@@ -2041,6 +2056,29 @@ mod tests {
         let nsh = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(hooks)).unwrap();
         assert!(nsh.contains("!macro NSIS_HOOK_POSTINSTALL"), "{nsh}");
         assert!(nsh.contains("ie4uinit.exe\" -show") && nsh.contains("shell32::SHChangeNotify"), "{nsh}");
+    }
+
+    #[test]
+    fn what_goes_to_the_bin_with_its_folder_has_not_failed() {
+        let dir = std::env::temp_dir().join(format!("ff-trash-each-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder").join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("folder").join("sub").join("f.txt"), "f").unwrap();
+        std::fs::write(dir.join("folder 2.txt"), "2").unwrap();
+        // A folder and what is in it, picked together (search results), and one gone before.
+        let paths: Vec<String> = ["folder", r"folder\sub\f.txt", r"FOLDER\sub", "folder 2.txt", "gone.txt"]
+            .iter()
+            .map(|n| dir.join(n).to_string_lossy().into_owned())
+            .collect();
+        // Not the real bin.
+        let bin = |p: &Path| std::fs::rename(p, dir.join("bin").join(p.file_name().unwrap())).is_ok();
+        let (done, _) = trash_each(paths.clone(), &HashMap::new(), bin);
+        let left: Vec<&str> = done.failed.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(left, [paths[4].as_str()], "only what did not go");
+        assert_eq!(done.moved, paths[..4]);
+        assert!(dir.join("bin").join("folder").join("sub").join("f.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
