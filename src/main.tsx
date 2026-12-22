@@ -14,6 +14,14 @@ window.addEventListener(
   true,
 );
 
+// Where the app has no menu of its own (tabs, toolbar, sidebar, dialogs), a right click would bring
+// the browser's, whose "새로 고침" loads the page again just the same. Boxes typed into and text
+// that is selected keep it, for 붙여넣기 and 복사.
+window.addEventListener("contextmenu", (ev) => {
+  const typed = ev.target instanceof Element && ev.target.closest("input, textarea");
+  if (!typed && !getSelection()?.toString()) ev.preventDefault();
+});
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <App />
