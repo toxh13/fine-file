@@ -1567,15 +1567,38 @@ fn walk_until(path: &Path, cancel: &AtomicBool, mut refuse: impl FnMut(&DirEntry
 /// Whether `inner` is the folder `outer` or somewhere in it, also when one of
 /// them is reached through a junction or a short (8.3) name.
 fn inside(inner: &Path, outer: &Path) -> bool {
-    let text = |p: &Path| format!("{}\\", win::long_path(&p.to_string_lossy()).trim_end_matches('\\').to_lowercase());
-    if text(inner).starts_with(&text(outer)) {
-        return true;
+    Spelled::of(inner).inside(&Spelled::of(outer))
+}
+
+/// A path looked up on the disk once, to compare with many others: asking
+/// Windows again for every pair made a plan of 500 steps take a minute.
+struct Spelled {
+    /// With long names, in lower case, ending in `\`.
+    text: String,
+    /// The final path, with each name as it is on disk, so it compares exactly.
+    real: Option<PathBuf>,
+}
+
+impl Spelled {
+    fn of(path: &Path) -> Spelled {
+        Spelled {
+            text: format!("{}\\", win::long_path(&path.to_string_lossy()).trim_end_matches('\\').to_lowercase()),
+            real: std::fs::canonicalize(win::verbatim(path)).ok(),
+        }
     }
-    // Final paths have each name as it is on disk, so they compare exactly.
-    match (std::fs::canonicalize(win::verbatim(inner)), std::fs::canonicalize(win::verbatim(outer))) {
-        (Ok(i), Ok(o)) => i.starts_with(&o),
-        _ => false,
+
+    /// `inside`, for paths looked up already.
+    fn inside(&self, outer: &Spelled) -> bool {
+        self.text.starts_with(&outer.text) || matches!((&self.real, &outer.real), (Some(i), Some(o)) if i.starts_with(o))
     }
+}
+
+/// A folder Windows or programs need where it is (`guarded_places`).
+struct Place {
+    at: Spelled,
+    /// Guarded with everything in it, not only as a whole.
+    tree: bool,
+    why: &'static str,
 }
 
 /// `name (2).ext`, `name (3).ext`, ...: the first free name next to `target`.
@@ -5306,7 +5329,7 @@ fn guarded(path: &Path, dest: bool) -> Option<&'static str> {
 }
 
 /// `guarded` with the folders of `guarded_places` looked up already.
-fn guarded_among(path: &Path, dest: bool, places: &[(PathBuf, bool, &'static str)]) -> Option<&'static str> {
+fn guarded_among(path: &Path, dest: bool, places: &[Place]) -> Option<&'static str> {
     // On every drive: the folders Windows keeps at the root, and every Program Files.
     let top = path.components().find_map(|c| match c {
         Component::Normal(name) => Some(name.to_string_lossy().to_lowercase()),
@@ -5322,22 +5345,23 @@ fn guarded_among(path: &Path, dest: bool, places: &[(PathBuf, bool, &'static str
             return if dest { Some(DEST_GUARDED) } else { why };
         }
     }
+    let path = Spelled::of(path);
     if dest {
-        return places.iter().any(|(place, tree, _)| *tree && inside(path, place)).then_some(DEST_GUARDED);
+        return places.iter().any(|p| p.tree && path.inside(&p.at)).then_some(DEST_GUARDED);
     }
     // The guarded folder itself, or a folder in a guarded tree...
-    if let Some((_, _, why)) = places.iter().find(|(place, tree, _)| inside(path, place) && (*tree || inside(place, path))) {
-        return Some(why);
+    if let Some(p) = places.iter().find(|p| path.inside(&p.at) && (p.tree || p.at.inside(&path))) {
+        return Some(p.why);
     }
     // ...or one that holds a guarded folder (`C:\Users`, `%USERPROFILE%\AppData`).
-    places.iter().any(|(place, _, _)| inside(place, path)).then_some(HOLDS_GUARDED)
+    places.iter().any(|p| p.at.inside(&path)).then_some(HOLDS_GUARDED)
 }
 
 /// Folders Windows and programs need where they are: (folder, guarded with
 /// everything in it, why). ProgramData and the profile folders are guarded
 /// only as wholes: the folders in them may move.
-fn guarded_places() -> Vec<(PathBuf, bool, &'static str)> {
-    let mut places = Vec::new();
+fn guarded_places() -> Vec<Place> {
+    let mut places: Vec<(PathBuf, bool, &'static str)> = Vec::new();
     places.extend(known_folder(&FOLDERID_Windows).map(|p| (p, true, NO_WINDOWS)));
     for id in [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX64, &FOLDERID_ProgramFilesX86] {
         places.extend(known_folder(id).map(|p| (p, true, NO_PROGRAMS)));
@@ -5354,7 +5378,7 @@ fn guarded_places() -> Vec<(PathBuf, bool, &'static str)> {
         }
         places.push((users, false, NO_PROFILE));
     }
-    places
+    places.into_iter().map(|(at, tree, why)| Place { at: Spelled::of(&at), tree, why }).collect()
 }
 
 /// A known folder's path (`FOLDERID_*`), when this Windows has one.
@@ -5755,7 +5779,7 @@ fn recover_restore(original: &Path, target: &Path, old: &Path, copy: &Path, want
 /// folders they stand for. The record file is in the app's data folder,
 /// which any program of this account can write: nothing is moved or removed
 /// on its word alone.
-fn record_holds(r: &Relocation, p: &Pending, places: &[(PathBuf, bool, &'static str)]) -> bool {
+fn record_holds(r: &Relocation, p: &Pending, places: &[Place]) -> bool {
     let (original, target) = (Path::new(&r.original), Path::new(&r.target));
     // A relocation takes the folder away next to itself and copies next to the
     // target; an undo the other way round.
@@ -5773,7 +5797,7 @@ fn record_holds(r: &Relocation, p: &Pending, places: &[(PathBuf, bool, &'static 
 /// Whether a relocation may take the folder at `path` away and put one
 /// there: a full path, not guarded itself, in a folder nothing may be moved
 /// into (`guarded_among`, as `plan_relocation` checks both ends).
-fn movable(path: &Path, places: &[(PathBuf, bool, &'static str)]) -> bool {
+fn movable(path: &Path, places: &[Place]) -> bool {
     path.is_absolute()
         && guarded_among(path, false, places).is_none()
         && path.parent().is_some_and(|dir| guarded_among(dir, true, places).is_none())
@@ -6971,7 +6995,7 @@ pub(crate) fn restore_and_wait(events: Box<dyn Events>, id: &str) -> Result<JobI
 
 /// For plans: the folders a relocation never moves (`guarded_places`),
 /// looked up once for checking many paths.
-pub(crate) struct Guards(Vec<(PathBuf, bool, &'static str)>);
+pub(crate) struct Guards(Vec<Place>);
 
 impl Guards {
     pub(crate) fn now() -> Guards {

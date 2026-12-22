@@ -760,7 +760,8 @@ fn check_source(ctx: &Ctx, root: &str, from: &str, action: &str, made: Option<&M
     let is_dir = meta.as_ref().map_or_else(|| made.and_then(|m| m.get(from)).unwrap_or(false), Metadata::is_dir);
     long_names(&at)?;
     // Where it is now counts as much as how the step names it.
-    for p in [from, at.as_str()] {
+    let moved = (at != from).then_some(at.as_str());
+    for p in std::iter::once(from).chain(moved) {
         place_refusal(ctx, action, p, is_dir)?;
         links_between(root, p)?;
     }
@@ -948,7 +949,8 @@ fn recycle_refusal(path: &str, size: Option<u64>) -> Result<String, String> {
         .map(|(parent, name)| win::long_path(&parent.join(name).to_string_lossy()))
         .ok_or(NOT_RECYCLED)?;
     let mut limit: Option<u64> = None;
-    for at in [path, real.as_str()] {
+    let resolved = (real != path).then_some(real.as_str());
+    for at in std::iter::once(path).chain(resolved) {
         if !win::has_recycle_bin(at) {
             return Err(NO_RECYCLE_BIN.into());
         }
