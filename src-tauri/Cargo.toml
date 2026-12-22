@@ -29,6 +29,8 @@ png = "0.17"
 encoding_rs = "0.8"
 base64 = "0.22"
 blake3 = "1"
+# Composed (NFC) names for search; the version `url` already brings in.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 tauri-plugin-drag = "2.1.1"
 ureq = { version = "3", features = ["json"] }
 keyring = { version = "3", features = ["windows-native"] }

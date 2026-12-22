@@ -121,6 +121,10 @@ pub struct Index {
     pub nodes: Vec<Node>,
     names: String,
     lower: String,
+    /// Lowercase names in composed form (NFC), of the nodes whose names are
+    /// decomposed (`compose`): what people type is composed, so `search` and
+    /// `gather` look here too. Few or none on most drives.
+    composed: HashMap<u32, Box<str>>,
     child_start: Vec<u32>,
     children: Vec<u32>,
     /// Children linked after the child table was built (live inserts and
@@ -281,6 +285,7 @@ impl Index {
             nodes,
             names,
             lower: String::new(),
+            composed: HashMap::new(),
             child_start: Vec::new(),
             children: Vec::new(),
             extra: HashMap::new(),
@@ -361,6 +366,10 @@ impl Index {
 
         // Folded per character, so every name keeps its byte offsets.
         self.lower = fold(&self.names);
+        self.composed = (0..n as u32)
+            .into_par_iter()
+            .filter_map(|i| Some((i, fold(&compose(self.name(i))?).into())))
+            .collect();
 
         let live = self.nodes.iter().filter(|n| n.flags & FLAG_DELETED == 0);
         let live_names: usize = live.map(|n| n.name_len as usize).sum();
@@ -412,6 +421,21 @@ impl Index {
         let n = &self.nodes[i as usize];
         let s = n.name_start as usize;
         &self.lower[s..s + n.name_len as usize]
+    }
+
+    /// Whether the name of node `i` passes `test`: in lower case as it is on
+    /// disk, or composed when it is decomposed.
+    fn name_passes(&self, i: u32, test: impl Fn(&str) -> bool) -> bool {
+        let name = self.lower_name(i);
+        test(name) || (!self.composed.is_empty() && !name.is_ascii() && self.composed.get(&i).is_some_and(|c| test(c)))
+    }
+
+    /// Keeps `composed` in step with a name just given to node `i`.
+    fn note_composed(&mut self, i: u32, name: &str) {
+        match compose(name) {
+            Some(c) => self.composed.insert(i, fold(&c).into()),
+            None => self.composed.remove(&i),
+        };
     }
 
     /// Every node whose parent is `i`, removed ones included.
@@ -604,17 +628,14 @@ impl Index {
     /// Case-insensitive search. Space-separated terms must all appear in the name;
     /// `*` and `?` act as wildcards within a term.
     pub fn search(&self, query: &str, under: Option<u32>, limit: usize) -> (usize, Vec<EntryInfo>) {
-        let terms: Vec<Term> = query.split_whitespace().map(|t| Term::new(&fold(t))).collect();
+        let terms: Vec<Term> = query.split_whitespace().map(|t| Term::new(&search_term(t))).collect();
         if terms.is_empty() {
             return (0, Vec::new());
         }
         let mut hits: Vec<u32> = (1..self.nodes.len() as u32)
             .into_par_iter()
             .filter(|&i| {
-                self.is_live(i) && {
-                    let name = self.lower_name(i);
-                    terms.iter().all(|t| t.matches(name))
-                }
+                self.is_live(i) && self.name_passes(i, |name| terms.iter().all(|t| t.matches(name)))
             })
             .filter(|&i| under.is_none_or(|u| u == ROOT || self.is_under(i, u)))
             .collect();
@@ -649,13 +670,12 @@ impl Index {
     /// period asked for, below `w.under`, and what `w.keep` takes. How many
     /// there are, and the best `cap` of them (score, then newest first).
     pub fn gather(&self, w: &Wanted, cap: usize) -> (usize, Vec<Gathered>) {
-        let terms: Vec<String> = w.terms.iter().map(|t| fold(t)).filter(|t| !t.is_empty()).take(32).collect();
+        let terms: Vec<String> = w.terms.iter().map(|t| search_term(t)).filter(|t| !t.is_empty()).take(32).collect();
         if terms.is_empty() {
             return (0, Vec::new());
         }
         let mask_of = |i: u32| {
-            let name = self.lower_name(i);
-            terms.iter().enumerate().fold(0u32, |m, (k, t)| if name.contains(t.as_str()) { m | 1 << k } else { m })
+            terms.iter().enumerate().fold(0u32, |m, (k, t)| if self.name_passes(i, |name| name.contains(t.as_str())) { m | 1 << k } else { m })
         };
         // The folders with a term in their name first, so that each item
         // looks up only its few folders above instead of their names.
@@ -792,6 +812,7 @@ impl Index {
         self.dead_names += n.name_len as usize;
         n.name_start = start;
         n.name_len = len;
+        self.note_composed(i, new_name);
         true
     }
 
@@ -872,6 +893,7 @@ impl Index {
             modified: meta.modified,
             files: 0,
         });
+        self.note_composed(i, name);
         self.extra.entry(parent).or_default().push(i);
         self.map_add(parent, i);
         self.shift(parent, Weight::default(), self.weight(i));
@@ -1103,6 +1125,7 @@ impl Index {
             nodes,
             names,
             lower: String::new(),
+            composed: HashMap::new(),
             child_start: Vec::new(),
             children: Vec::new(),
             extra: HashMap::new(),
@@ -1254,6 +1277,22 @@ fn fold_char(c: char) -> char {
         // İ → i̇ (two chars), Ω (ohm) → ω (shorter): keep these as they are.
         _ => c,
     }
+}
+
+/// A name in composed form (NFC) when it holds decomposed letters, as macOS
+/// writes them: 보 as two jamo, é as an e and its accent. None for any other
+/// name, those with characters NFC would replace (the ohm sign) included.
+fn compose(name: &str) -> Option<String> {
+    let part = |c: char| matches!(c, '\u{300}'..='\u{36f}' | '\u{1100}'..='\u{11ff}' | '\u{3099}' | '\u{309a}');
+    if name.is_ascii() || !name.contains(part) {
+        return None;
+    }
+    Some(icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(name).into_owned())
+}
+
+/// A typed word as `search` and `gather` look for it: lower case, composed.
+fn search_term(typed: &str) -> String {
+    compose(typed).map_or_else(|| fold(typed), |c| fold(&c))
 }
 
 pub fn now_filetime() -> i64 {
@@ -1409,6 +1448,52 @@ mod tests {
         assert_eq!(ix.search("no tes", None, 10).0, 1);
         let users = ix.find("C:\\Users").unwrap();
         assert_eq!(ix.search("s", Some(users), 10).0, 2);
+    }
+
+    /// macOS writes names decomposed: 보 as ᄇ + ᅩ, é as e and an accent.
+    #[test]
+    fn decomposed_names_are_found_like_composed_ones() {
+        let nfd = "\u{1107}\u{1169}\u{1100}\u{1169}\u{1109}\u{1165}.pdf"; // 보고서.pdf
+        let raw = vec![
+            entry(5, 5, ".", true, 0),
+            entry(10, 5, nfd, false, 1),
+            entry(11, 5, "보고서 2.pdf", false, 1),
+            entry(12, 5, "RE\u{301}SUME\u{301}.txt", false, 1),
+            entry(13, 5, "\u{1109}\u{1161}\u{110c}\u{1175}\u{11ab}", true, 0), // 사진
+            entry(14, 13, "a.jpg", false, 1),
+        ];
+        let mut ix = Index::build("C:", "test", 0, raw, 5);
+        let count = |ix: &Index, q: &str| ix.search(q, None, 10).0;
+        let look = |ix: &Index| {
+            assert_eq!(count(ix, "보고"), 2);
+            assert_eq!(count(ix, "보고 PDF"), 2);
+            assert_eq!(count(ix, "???.pdf"), 1);
+            // Typed or pasted decomposed, both are found too.
+            assert_eq!(count(ix, "\u{1107}\u{1169}\u{1100}\u{1169}"), 2);
+            assert_eq!(count(ix, "résumé"), 1);
+            // As it is written, too: the letter without its accent.
+            assert_eq!(count(ix, "re"), 1);
+            assert_eq!(count(ix, "사진"), 1);
+            let words = ["사진".to_string(), "보고".to_string()];
+            let w = Wanted { terms: &words, kind: None, period: None, under: None, keep: &|_, _, _| true };
+            // Both reports, the folder, and the picture in it.
+            assert_eq!(ix.gather(&w, 10).0, 4);
+        };
+        look(&ix);
+        look(&Index::load_from(&mut bytes(&ix).as_slice()).unwrap());
+        // The name itself stays as it is on disk.
+        let n = ix.find(&format!("C:\\{nfd}")).unwrap();
+        assert_eq!(ix.name(n), nfd);
+        // Live changes: renamed away, renamed back, added, and packed again.
+        ix.rename(n, "x.pdf");
+        assert_eq!(count(&ix, "보고"), 1);
+        ix.rename(n, nfd);
+        look(&ix);
+        let new = ix.insert(ROOT, &format!("2{nfd}"), file(1)).unwrap();
+        assert_eq!(count(&ix, "2보고"), 1);
+        ix.remove(new);
+        ix.compact();
+        look(&ix);
     }
 
     #[test]
