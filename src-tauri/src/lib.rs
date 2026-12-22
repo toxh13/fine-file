@@ -1368,6 +1368,38 @@ fn reveal_path(path: String) -> Result<(), String> {
     win::reveal_path(&path)
 }
 
+/// Makes `parent\name` and returns its path. Fails if the name is taken.
+#[tauri::command]
+async fn create_folder(parent: String, name: String, app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let drive = drive_of(&parent);
+    let shared = drive.as_deref().and_then(|d| state.get(d));
+    let (path, changed) = blocking(move || -> Result<(String, bool), String> {
+        let path = ops::make_folder(Path::new(&parent), &name)?;
+        let changed = shared.is_some_and(|shared| index_new_folder(&mut shared.write().unwrap(), &parent, &path));
+        Ok((path, changed))
+    })
+    .await??;
+    if let Some(d) = drive.filter(|_| changed) {
+        save_later(&app, d);
+    }
+    Ok(path)
+}
+
+/// Puts the empty folder `path`, just made in `parent`, into the index, so
+/// it is listed at once: the watcher tells of it up to a second later, and a
+/// name typed meanwhile went nowhere. False when `parent` is not in the
+/// index, or the watcher was first.
+fn index_new_folder(ix: &mut Index, parent: &str, path: &str) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let Some(name) = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()) else { return false };
+    let Some(at) = ix.locate(parent) else { return false };
+    if ix.locate_child(at, &name).is_some() {
+        return false;
+    }
+    let modified = std::fs::symlink_metadata(win::verbatim(Path::new(path))).map_or_else(|_| index::now_filetime(), |m| m.last_write_time() as i64);
+    ix.insert(at, &name, index::Meta { flags: index::FLAG_DIR, size: 0, alloc: 0, modified }).is_some()
+}
+
 #[tauri::command]
 async fn rename_path(path: String, new_name: String, app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     // win::rename takes both names exactly (`abc.` is never its neighbour `abc`), so the
@@ -1676,7 +1708,7 @@ pub fn run() {
             rename_path,
             trash_paths,
             purge::delete_forever,
-            ops::create_folder,
+            create_folder,
             ops::start_transfer,
             ops::resolve_conflict,
             ops::cancel_job,
@@ -2056,6 +2088,20 @@ mod tests {
         let nsh = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(hooks)).unwrap();
         assert!(nsh.contains("!macro NSIS_HOOK_POSTINSTALL"), "{nsh}");
         assert!(nsh.contains("ie4uinit.exe\" -show") && nsh.contains("shell32::SHChangeNotify"), "{nsh}");
+    }
+
+    #[test]
+    fn a_folder_just_made_is_in_the_index_at_once() {
+        let raw = |id, parent, name: &str, flags| RawEntry { id, parent, name: name.into(), flags, size: 0, alloc: 0, modified: 0 };
+        let mut ix = Index::build("C:", "test", 0, vec![raw(5, 5, ".", index::FLAG_DIR), raw(10, 5, "a", index::FLAG_DIR)], 5);
+        assert!(index_new_folder(&mut ix, r"C:\a", r"C:\a\새 폴더"));
+        let n = ix.find(r"C:\a\새 폴더").expect("listed");
+        assert_ne!(ix.nodes[n as usize].flags & index::FLAG_DIR, 0);
+        // On the drive itself, however it is written; once the watcher had it, it stays as it is.
+        assert!(index_new_folder(&mut ix, r"C:\", r"C:\b"));
+        assert!(ix.find(r"C:\b").is_some());
+        assert!(!index_new_folder(&mut ix, r"C:\a", r"C:\a\새 폴더"));
+        assert!(!index_new_folder(&mut ix, r"C:\none", r"C:\none\x"));
     }
 
     #[test]

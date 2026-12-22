@@ -139,6 +139,7 @@ const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 
 const NO_JOB: &str = "작업을 찾을 수 없어요";
 const NAME_TAKEN: &str = "같은 이름이 이미 있어요";
+const LONG_NAME: &str = "이름이 너무 길어요 (255자까지)";
 const BAD_NAME: &str = "이름에 쓸 수 없는 문자가 있어요 (\\ / : * ? \" < > |)";
 const EMPTY_NAME: &str = "이름이 비어 있어요";
 const RESERVED_NAME: &str = "Windows가 따로 쓰는 이름이라 쓸 수 없어요 (CON, PRN, AUX, NUL, COM1~9, LPT1~9)";
@@ -239,12 +240,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 /// Makes `parent\name` and returns its path. Fails if the name is taken.
-#[tauri::command]
-pub async fn create_folder(parent: String, name: String) -> Result<String, String> {
-    blocking(move || make_folder(Path::new(&parent), &name)).await?
-}
-
-fn make_folder(parent: &Path, name: &str) -> Result<String, String> {
+pub(crate) fn make_folder(parent: &Path, name: &str) -> Result<String, String> {
     let name = check_name(name)?;
     if !parent.is_absolute() {
         return Err(BAD_PATH.into());
@@ -278,6 +274,10 @@ pub(crate) fn check_name(name: &str) -> Result<&str, &'static str> {
     }
     if is_device_name(name) {
         return Err(RESERVED_NAME);
+    }
+    // In UTF-16, as Windows counts: past it, it only says that the name is wrong.
+    if name.encode_utf16().count() > 255 {
+        return Err(LONG_NAME);
     }
     Ok(name)
 }
@@ -2931,6 +2931,8 @@ mod tests {
 
     #[test]
     fn new_folder_names_are_checked() {
+        assert!(check_name(&"가".repeat(255)).is_ok());
+        assert_eq!(check_name(&"가".repeat(256)), Err(LONG_NAME));
         let t = Temp::new("mkdir");
         let d = &t.0;
         for bad in [
