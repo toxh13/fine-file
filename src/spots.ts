@@ -2,8 +2,16 @@
 // folder one came out of on the way up. Pure, so Node's own test runner can run it (tests/).
 import { normalizePath, parentOf, pathKey } from "./format.ts";
 
-/** How a folder was left: its view, how far it was scrolled, the item in focus, those selected. */
-export type Spot = { path: string; view: string; top: number; focus: string | null; selected: string[] };
+/** What puts the items where they are: the view, the sort, the icons in a row (0 in the list). */
+export type Layout = { view: string; sort: { key: string; desc: boolean }; columns: number };
+
+/** How a folder was left: its layout, how far it was scrolled, the item in focus, those selected. */
+export type Spot = Layout & { path: string; top: number; focus: string | null; selected: string[] };
+
+/** Whether a scroll position taken in one layout shows the same items in the other. */
+export function sameLayout(a: Layout, b: Layout): boolean {
+  return a.view === b.view && a.sort.key === b.sort.key && a.sort.desc === b.sort.desc && a.columns === b.columns;
+}
 
 /** Keeps the spot of the entry being left; null (nothing to keep) drops the one it had. */
 export function keepSpot(spots: Map<number, Spot>, pos: number, spot: Spot | null): void {

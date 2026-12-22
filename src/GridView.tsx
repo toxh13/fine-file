@@ -225,18 +225,20 @@ export function GridView(p: GridViewProps) {
   const revealed = useRef<string | null>(null);
 
   // Back to the top (or to `start`) only for another folder or search, not on every reload or
-  // re-sort. Not measured (no size yet), nothing scrolls: the place to go to waits.
+  // re-sort. Not measured (no size yet), nothing scrolls: the place to go to waits. Before the
+  // paint, with the rows there drawn: the top is not seen on the way.
   const measured = size.width > 0;
   const goTo = useRef<number | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     revealed.current = p.start?.focus ?? null;
     goTo.current = p.start?.top ?? 0;
   }, [p.resetKey]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || !measured || goTo.current === null) return;
     el.scrollTop = goTo.current;
     goTo.current = null;
+    setScrollTop(el.scrollTop);
     p.onScrollTop?.(el.scrollTop);
   }, [p.resetKey, measured]);
 

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { childTowards, cutSpots, keepSpot, spotAt, type Spot } from "../src/spots.ts";
+import { childTowards, cutSpots, keepSpot, sameLayout, spotAt, type Layout, type Spot } from "../src/spots.ts";
 
-const spot = (path: string, top = 0): Spot => ({ path, view: "list", top, focus: null, selected: [] });
+const bySize: Layout = { view: "list", sort: { key: "size", desc: true }, columns: 0 };
+const spot = (path: string, top = 0): Spot => ({ path, ...bySize, top, focus: null, selected: [] });
 
 test("the child on the way up", () => {
   assert.equal(childTowards("D:\\a\\b\\c", "D:\\a"), "D:\\a\\b");
@@ -60,4 +61,14 @@ test("the spot of a cut entry is gone", () => {
   assert.equal(spotAt(spots, 1, "D:\\a")?.top, 1);
   assert.equal(spotAt(spots, 2, "D:\\a"), null);
   assert.equal(spotAt(spots, 3, "D:\\a"), null);
+});
+test("a scroll position counts only in the layout it was taken in", () => {
+  const kept = spot("D:\\a", 300);
+  assert.equal(sameLayout(kept, { ...bySize, sort: { ...bySize.sort } }), true);
+  assert.equal(sameLayout(kept, { ...bySize, view: "grid" }), false);
+  assert.equal(sameLayout(kept, { ...bySize, sort: { key: "name", desc: true } }), false);
+  assert.equal(sameLayout(kept, { ...bySize, sort: { key: "size", desc: false } }), false);
+  const icons: Layout = { ...bySize, view: "grid", columns: 8 };
+  assert.equal(sameLayout({ ...kept, ...icons }, icons), true);
+  assert.equal(sameLayout({ ...kept, ...icons }, { ...icons, columns: 6 }), false);
 });

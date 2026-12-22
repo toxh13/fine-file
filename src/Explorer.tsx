@@ -46,7 +46,7 @@ import { Hardlinks } from "./Hardlinks";
 import { FileTable, type ChangeCell, type Column, type RiskCell, type ScoreCell, type SortKey } from "./FileTable";
 import { GridView, gridStep } from "./GridView";
 import { findTyped, keysOf, nextStaying, pageStep, typedKey } from "./listKeys";
-import { childTowards, cutSpots, keepSpot, spotAt, type Spot } from "./spots";
+import { childTowards, cutSpots, keepSpot, sameLayout, spotAt, type Layout, type Spot } from "./spots";
 import { HELP_TIPS } from "./Help";
 import { MapView } from "./MapView";
 import { PlansInbox, PlanView } from "./PlanView";
@@ -857,7 +857,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   // folder one came out of (the way up).
   const [arrival, setArrival] = useState<{ spot: Spot } | { child: string } | null>(null);
   // What is on screen now, for the spot: null while the folder is not listed yet.
-  const onScreen = useRef<Pick<Spot, "view" | "focus"> & { selected: Set<string>; searching: boolean } | null>(null);
+  const onScreen = useRef<{ layout: Layout; focus: string | null; selected: Set<string>; searching: boolean } | null>(null);
   const scrolled = useRef(0);
   const setScrolled = useCallback((top: number) => {
     scrolled.current = top;
@@ -868,6 +868,8 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     setNav(next);
     setArrival(coming);
     setMade(null);
+    // It would come back for what is selected there.
+    setMenu(null);
     setSelected(new Set());
     setFocusPath(null);
     anchor.current = null;
@@ -880,7 +882,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     onScreen.current = null;
     if (!s) return;
     const { list, pos } = navRef.current;
-    const spot = { path: list[pos], view: s.view, top: scrolled.current, focus: s.focus, selected: [...s.selected] };
+    const spot = { path: list[pos], ...s.layout, top: scrolled.current, focus: s.focus, selected: [...s.selected] };
     keepSpot(spots.current, pos, s.searching ? null : spot);
   }, []);
 
@@ -1965,6 +1967,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     const e = rows.find((r) => pathKey(r.path) === made);
     if (!e) return;
     setMade(null);
+    setMenu(null);
     setSelected(new Set([e.path]));
     setFocusPath(e.path);
     anchor.current = e.path;
@@ -1981,6 +1984,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       toast("그 파일이 이 폴더에 없어요. 지워졌거나 옮겨졌을 수 있어요");
       return;
     }
+    setMenu(null);
     setSelected(new Set([e.path]));
     setFocusPath(e.path);
     anchor.current = e.path;
@@ -1992,9 +1996,10 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   const revealing = reveal !== null && reveal.dir === pathKey(path);
   const free = !revealing && made === null && selected.size === 0 && focusPath === null;
   const landing = listed && !treeShown && !mapShown && free ? arrival : null;
-  // The scroll position goes to the view along with the listing, and only to the kind of view it
-  // was taken in.
-  const back = landing && "spot" in landing && landing.spot.view === view ? landing.spot : null;
+  // The scroll position goes to the view along with the listing, and only when the items are laid
+  // out as they were; otherwise the item in focus is brought into sight.
+  const layout: Layout = { view, sort: { key: sortKey, desc: sort.desc }, columns: gridShown ? columns : 0 };
+  const back = landing && "spot" in landing && sameLayout(landing.spot, layout) ? landing.spot : null;
   useEffect(() => {
     if (arrival === null || !listed) return;
     setArrival(null);
@@ -2004,6 +2009,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       const e = rows.find((r) => r.path === landing.child) ?? rows.find((r) => pathKey(r.path) === key);
       // Not in the list (hidden): nothing is selected.
       if (!e) return;
+      setMenu(null);
       setSelected(new Set([e.path]));
       setFocusPath(e.path);
       anchor.current = e.path;
@@ -2011,6 +2017,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     }
     const { selected: were, focus: at } = landing.spot;
     const chosen = new Set(were);
+    if (were.length) setMenu(null);
     setSelected(new Set(rows.filter((r) => chosen.has(r.path)).map((r) => r.path)));
     const focused = rows.some((r) => r.path === at) ? at : null;
     setFocusPath(focused);
@@ -2018,7 +2025,8 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   }, [arrival, listed, landing, rows]);
 
   useLayoutEffect(() => {
-    onScreen.current = searching || listed ? { view, focus: focusPath, selected, searching } : null;
+    // Listed but not yet come back to: the spot kept before still counts.
+    onScreen.current = searching || (listed && arrival === null) ? { layout, focus: focusPath, selected, searching } : null;
   });
 
   const select = (i: number, mode: "single" | "toggle" | "range") => {
@@ -2202,6 +2210,8 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
           now.shown &&
           left.some((p) => now.selected.has(p)) &&
           !now.rows.some((r) => now.selected.has(r.path) && !isGone(r.path));
+        // A menu open for what is gone would be for what is selected next.
+        if ([...now.selected].some(isGone)) setMenu(null);
         if (next && land) setSelected(new Set([next]));
         else setSelected((s) => new Set([...s].filter((p) => !isGone(p))));
         setAiRes((res) => (res?.jev ? jevWithout(res, res.jev, left) : res));
@@ -2403,10 +2413,32 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   // `held`: what that key looks for while it is held down, "" when it found nothing. Another
   // folder, search or view starts over.
   const typed = useRef<{ text: string; hangul: boolean; at: number; held: string } | null>(null);
+  // Letters typed while the folder is not listed yet, however slowly: looked for once it is.
+  const waiting = useRef<{ text: string; hangul: boolean } | null>(null);
   const shownKey = shownRes?.key;
   useEffect(() => {
     typed.current = null;
+    waiting.current = null;
   }, [path, view, aiMode, shownKey]);
+
+  // Goes to the name `want`, the last key typed being `key`. False when there is none.
+  const goToName = (text: string, want: string, key: string, hangul: boolean, at: number) => {
+    const i = findTyped(rows.map((r) => r.name), focus, want, hangul);
+    // One key typed again and again goes by that key alone unless a name begins with all of it.
+    const held = i < 0 ? "" : keysOf(rows[i].name).startsWith(want) ? want : key;
+    typed.current = { text, hangul, at, held };
+    if (i >= 0) select(i, "single");
+    return i >= 0;
+  };
+
+  // After the effect that comes back to a folder: the name typed wins.
+  useEffect(() => {
+    const w = waiting.current;
+    if (!w || !listed) return;
+    waiting.current = null;
+    if (treeShown || mapShown || revealing || made !== null) return;
+    goToName(w.text, w.text, w.text.slice(-1), w.hangul, performance.now());
+  });
 
   // Keyboard shortcuts, for the tab shown only.
   useEffect(() => {
@@ -2542,31 +2574,37 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
         else if (!ev.repeat) void doDelete(selectedEntries, true);
       } else if (ev.ctrlKey && isLetter(ev, "a")) {
         ev.preventDefault();
+        setMenu(null);
         setSelected(new Set(rows.map((r) => r.path)));
       } else if (ev.key === "Escape") {
+        waiting.current = null;
         setSelected(new Set());
         setMenu(null);
       } else if (letter) {
         // A menu open, wherever the focus is: nothing behind it moves.
         if (inSidebar || document.querySelector(".menu")) return;
+        const loading = !listed && !searching;
         const so = before && ev.timeStamp - before.at < TYPED_MS ? before : null;
         // Space is a letter only within a name, and a focused button's or checkbox's own.
         const onControl = onButton || t instanceof HTMLInputElement;
-        if (letter.key === " " && (!so || onControl)) return;
+        if (letter.key === " " && (!(loading ? waiting.current : so) || onControl)) return;
         ev.preventDefault();
+        if (loading) {
+          if (ev.repeat) return;
+          const w = waiting.current;
+          waiting.current = { text: (w?.text ?? "") + letter.key, hangul: letter.hangul || (w?.hangul ?? false) };
+          // Something else is wanted here now: what was selected does not come back, only the scroll.
+          setArrival((a) => (a && "spot" in a ? { spot: { ...a.spot, focus: null, selected: [] } } : null));
+          if (onControl) t.blur();
+          return;
+        }
         // A held key adds no letters: it goes on through the names it found, and is not looked for
         // again when there were none (the keys would come faster than 100k names are searched).
         const again = ev.repeat && so !== null;
         const text = again ? so.text : (so?.text ?? "") + letter.key;
         const want = again ? so.held : text;
         const hangul = letter.hangul || (so?.hangul ?? false);
-        const i = findTyped(rows.map((r) => r.name), focus, want, hangul);
-        // One key typed again and again goes by that key alone unless a name begins with all of it.
-        const held = i < 0 ? "" : keysOf(rows[i].name).startsWith(want) ? want : letter.key;
-        typed.current = { text, hangul, at: ev.timeStamp, held };
-        if (i < 0) return;
-        if (onControl) t.blur();
-        select(i, "single");
+        if (goToName(text, want, letter.key, hangul, ev.timeStamp) && onControl) t.blur();
       } else {
         // Not a key of the list: Shift on the way to "_", 한/영.
         typed.current = before;
