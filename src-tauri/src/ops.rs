@@ -3062,6 +3062,24 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_goes_only_where_the_undo_takes_it_from() {
+        let _turn = one_relocation_at_a_time();
+        let t = Temp::new("relocate-name");
+        let home = t.dir("home");
+        // Planned only, at the root of the drive the temp folder is on: nothing is written there.
+        let root = real_path(&home).unwrap().ancestors().last().unwrap().to_path_buf();
+        for (name, takes) in [("Program Files (old)", false), ("fine-file test games", true)] {
+            let folder = home.join(name);
+            fs::create_dir(&folder).unwrap();
+            let plan = plan_relocation(&folder, &root, ACROSS).map(|p| p.to);
+            assert_eq!(movable(&root.join(name), &guarded_places()), takes, "{name}");
+            assert_eq!(plan, if takes { Ok(root.join(name)) } else { Err(NAME_GUARDED.into()) });
+            // Anywhere below the root the name is like any other.
+            assert_eq!(plan_relocation(&folder, &t.dir("other"), ACROSS).map(|_| ()), Ok(()), "{name}");
+        }
+    }
+
+    #[test]
     fn a_folder_in_use_stays_where_it_is() {
         let _turn = one_relocation_at_a_time();
         let t = Temp::new("relocate-in-use");
@@ -5106,6 +5124,7 @@ const NO_JUNCTION_HERE: &str = "이 드라이브에는 정션을 만들 수 없�
 const DEST_NOT_LOCAL: &str = "옮겨 갈 곳은 이 컴퓨터에 붙은 NTFS 드라이브여야 해요 (USB 메모리, 네트워크 드라이브 말고)";
 const SAME_DRIVE: &str = "같은 드라이브 안으로는 옮길 수 없어요. 다른 드라이브를 고르세요";
 const DRIVE_UNKNOWN: &str = "드라이브를 확인할 수 없어서 옮기지 않았어요";
+const NAME_GUARDED: &str = "이 이름의 폴더는 드라이브 맨 위로 옮길 수 없어요 (Windows나 프로그램이 쓰는 이름이에요). 그 드라이브의 다른 폴더를 골라 주세요";
 const DEST_GUARDED: &str = "그 폴더에는 옮길 수 없어요 (Windows나 프로그램이 쓰는 폴더예요)";
 const DEST_CLOUD: &str = "원드라이브 같은 클라우드 동기화 폴더 안으로는 옮길 수 없어요 (동기화 앱이 옮긴 파일을 클라우드에 올리거나 온라인 전용으로 바꿀 수 있어요)";
 const TARGET_TAKEN: &str = "옮겨 갈 곳에 같은 이름이 이미 있어요";
@@ -5463,6 +5482,11 @@ fn plan_relocation(source: &Path, dest_parent: &Path, settings: Settings) -> Res
     let to = dest.join(name);
     if std::fs::symlink_metadata(win::verbatim(&to)).is_ok() {
         return Err(format!("{TARGET_TAKEN}: {}", shown(&to)));
+    }
+    // A name that is guarded at a drive's root ("Program Files (old)"): the
+    // undo would not take the folder back from there (`movable`).
+    if guarded(&to, false).is_some() {
+        return Err(NAME_GUARDED.into());
     }
     // Known now, not after the whole copy: a folder the user may read but not
     // rename (one owned by SYSTEM in ProgramData, say) would be copied in full
