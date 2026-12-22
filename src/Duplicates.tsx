@@ -25,6 +25,8 @@ import "./v0103.css";
 // ---- dialog frame (shared by the v0.4 dialogs) ------------------------------------
 
 const MODAL = '[aria-modal="true"]';
+/** By dialog: where the focus goes when it closes (`Dialog`). */
+const backOf = new WeakMap<Element, HTMLElement[]>();
 
 /**
  * A dialog over the window. The list's shortcuts listen on window (Delete, Backspace, F2, Ctrl+A):
@@ -49,9 +51,15 @@ export function Dialog({
   children: React.ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  // Where the focus goes back to. Asked for before anything of the dialog is
-  // there: a field in it with autoFocus has the focus by the time effects run.
-  const [before] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  // Where the focus goes back to, best first. Asked for before anything of the dialog is
+  // there: a field in it with autoFocus has the focus by the time effects run. What had it may
+  // be in a dialog this one takes the place of: then where that one would have given it back to.
+  const [back] = useState((): HTMLElement[] => {
+    const had = document.activeElement;
+    if (!(had instanceof HTMLElement)) return [];
+    const last = had.closest(MODAL);
+    return [had, ...((last && backOf.get(last)) || [])];
+  });
   const close = useRef(onClose);
   useEffect(() => {
     close.current = onClose;
@@ -68,6 +76,7 @@ export function Dialog({
       ).filter((c) => c.closest(MODAL) === el);
     /** In another dialog, not one inside this. */
     const elsewhere = (t: EventTarget | null) => t instanceof Element && !el.contains(t) && t.closest(MODAL) !== null;
+    backOf.set(el, back);
     if (!el.contains(document.activeElement)) (controls()[0] ?? el).focus();
 
     const onKey = (ev: KeyboardEvent) => {
@@ -100,9 +109,9 @@ export function Dialog({
       window.removeEventListener("keydown", onKey, true);
       document.removeEventListener("focusin", keepIn, true);
       const now = document.activeElement;
-      if (before?.isConnected && (now === null || now === document.body || el.contains(now))) before.focus();
+      if (now === null || now === document.body || el.contains(now)) back.find((b) => b.isConnected && b !== document.body)?.focus();
     };
-  }, [before]);
+  }, [back]);
 
   return (
     <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && onBackdrop?.()}>
