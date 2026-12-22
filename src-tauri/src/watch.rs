@@ -1088,7 +1088,7 @@ fn is_plain_dir(m: Meta) -> bool {
 
 /// A junction, symlink or other reparse point not known to hold its own
 /// contents (only cloud-files placeholders are).
-fn is_link(flags: u32) -> bool {
+pub(crate) fn is_link(flags: u32) -> bool {
     flags & (FLAG_REPARSE | FLAG_NOT_LINK) == FLAG_REPARSE
 }
 

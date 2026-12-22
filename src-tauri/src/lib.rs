@@ -1371,11 +1371,18 @@ fn reveal_path(path: String) -> Result<(), String> {
 /// Makes `parent\name` and returns its path. Fails if the name is taken.
 #[tauri::command]
 async fn create_folder(parent: String, name: String, app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    use std::os::windows::fs::MetadataExt;
     let drive = drive_of(&parent);
     let shared = drive.as_deref().and_then(|d| state.get(d));
     let (path, changed) = blocking(move || -> Result<(String, bool), String> {
         let path = ops::make_folder(Path::new(&parent), &name)?;
-        let changed = shared.is_some_and(|shared| index_new_folder(&mut shared.write().unwrap(), &parent, &path));
+        let changed = shared.is_some_and(|shared| {
+            let mut ix = shared.write().unwrap();
+            // Looked at with the index held: gone again by now, the watcher may have told of that
+            // already, and would not a second time.
+            let made = std::fs::symlink_metadata(win::verbatim(Path::new(&path)));
+            made.is_ok_and(|m| index_new_folder(&mut ix, &parent, &path, m.last_write_time() as i64))
+        });
         Ok((path, changed))
     })
     .await??;
@@ -1388,15 +1395,16 @@ async fn create_folder(parent: String, name: String, app: AppHandle, state: Stat
 /// Puts the empty folder `path`, just made in `parent`, into the index, so
 /// it is listed at once: the watcher tells of it up to a second later, and a
 /// name typed meanwhile went nowhere. False when `parent` is not in the
-/// index, or the watcher was first.
-fn index_new_folder(ix: &mut Index, parent: &str, path: &str) -> bool {
-    use std::os::windows::fs::MetadataExt;
+/// index, or a junction whose contents the index does not hold (listed live,
+/// which a partial list would break: watch.rs `folder`), or the watcher was
+/// first.
+fn index_new_folder(ix: &mut Index, parent: &str, path: &str, modified: i64) -> bool {
     let Some(name) = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()) else { return false };
     let Some(at) = ix.locate(parent) else { return false };
-    if ix.locate_child(at, &name).is_some() {
+    let live = watch::is_link(ix.nodes[at as usize].flags) && ix.children_of(at).next().is_none();
+    if live || ix.locate_child(at, &name).is_some() {
         return false;
     }
-    let modified = std::fs::symlink_metadata(win::verbatim(Path::new(path))).map_or_else(|_| index::now_filetime(), |m| m.last_write_time() as i64);
     ix.insert(at, &name, index::Meta { flags: index::FLAG_DIR, size: 0, alloc: 0, modified }).is_some()
 }
 
@@ -2093,15 +2101,20 @@ mod tests {
     #[test]
     fn a_folder_just_made_is_in_the_index_at_once() {
         let raw = |id, parent, name: &str, flags| RawEntry { id, parent, name: name.into(), flags, size: 0, alloc: 0, modified: 0 };
-        let mut ix = Index::build("C:", "test", 0, vec![raw(5, 5, ".", index::FLAG_DIR), raw(10, 5, "a", index::FLAG_DIR)], 5);
-        assert!(index_new_folder(&mut ix, r"C:\a", r"C:\a\새 폴더"));
+        let mut ix = Index::build("C:", "test", 0, vec![raw(5, 5, ".", index::FLAG_DIR), raw(10, 5, "a", index::FLAG_DIR), raw(11, 5, "link", index::FLAG_DIR | index::FLAG_REPARSE)], 5);
+        assert!(index_new_folder(&mut ix, r"C:\a", r"C:\a\새 폴더", 0));
         let n = ix.find(r"C:\a\새 폴더").expect("listed");
         assert_ne!(ix.nodes[n as usize].flags & index::FLAG_DIR, 0);
         // On the drive itself, however it is written; once the watcher had it, it stays as it is.
-        assert!(index_new_folder(&mut ix, r"C:\", r"C:\b"));
+        assert!(index_new_folder(&mut ix, r"C:\", r"C:\b", 0));
         assert!(ix.find(r"C:\b").is_some());
-        assert!(!index_new_folder(&mut ix, r"C:\a", r"C:\a\새 폴더"));
-        assert!(!index_new_folder(&mut ix, r"C:\none", r"C:\none\x"));
+        assert!(!index_new_folder(&mut ix, r"C:\a", r"C:\a\새 폴더", 0));
+        assert!(!index_new_folder(&mut ix, r"C:\none", r"C:\none\x", 0));
+        // A junction whose contents the index does not hold is listed from the disk
+        // for as long as nothing is known in it.
+        let link = ix.find(r"C:\link").unwrap();
+        assert!(!index_new_folder(&mut ix, r"C:\link", r"C:\link\new", 0));
+        assert!(ix.children_of(link).next().is_none());
     }
 
     #[test]
