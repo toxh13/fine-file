@@ -21,14 +21,15 @@
 //! out of the totals although the other names still hold them; that marks
 //! the drive stale.
 
-use crate::index::{Index, Meta, RawEntry, FLAG_DELETED, FLAG_DIR, FLAG_NOT_LINK, FLAG_REPARSE, ROOT};
+use crate::index::{Index, Meta, RawEntry, FLAG_DELETED, FLAG_DIR, FLAG_HARDLINK, FLAG_LINKED, FLAG_NOT_LINK, FLAG_REPARSE, ROOT};
 use crate::scan::walk;
 use crate::win;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_void;
 use std::io;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
@@ -46,7 +47,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadDirectoryChangesW, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED,
-    FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
+    FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
     FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
     FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     OPEN_EXISTING,
@@ -1074,6 +1075,16 @@ fn is_link(flags: u32) -> bool {
     flags & (FLAG_REPARSE | FLAG_NOT_LINK) == FLAG_REPARSE
 }
 
+/// How many names (hard links) the file at `path` has.
+fn names_of(path: &str) -> Option<u32> {
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(win::verbatim(Path::new(path)))
+        .ok()?;
+    crate::dups::facts(&file).map(|f| f.links)
+}
+
 /// `C:\a\b` → (`C:\a`, `b`).
 fn split(path: &str) -> Option<(&str, &str)> {
     path.rsplit_once('\\').filter(|(_, name)| !name.is_empty())
@@ -1488,7 +1499,13 @@ impl Apply<'_> {
     /// rename may be all that is told of the new one, so what is there now is
     /// taken in from the disk, whatever else is told.
     fn replaced(&mut self, p: &str, n: u32, meta: Meta) {
-        if self.ix.nodes[n as usize].flags & FLAG_DIR == 0 {
+        let flags = self.ix.nodes[n as usize].flags;
+        if flags & FLAG_DIR == 0 {
+            // A further name of some file is counted nowhere, and the counted
+            // one stands for them all: not true of a file with one name.
+            if flags & (FLAG_HARDLINK | FLAG_LINKED) != 0 && names_of(p) == Some(1) {
+                self.ix.remove(n);
+            }
             self.upsert(p);
         } else if !is_plain_dir(meta) {
             // A file or a link now: what is seen below `p` is elsewhere.
@@ -1637,7 +1654,7 @@ impl Apply<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     fn record(next: u32, action: u32, name: &str) -> Vec<u8> {
         let units: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -2242,6 +2259,61 @@ mod tests {
         // Not even removed entries: a link without any is listed live (`indexed_listing`).
         assert!(ix.children_of(ix.find(&t.path("x")).unwrap()).next().is_none());
         assert_eq!(t.size(&ix, ""), Some(10));
+    }
+
+    #[test]
+    fn a_hard_link_made_a_file_of_its_own_is_counted() {
+        let t = Tree::new("unlinked");
+        t.write("one.bin", 50);
+        for name in ["two.bin", "three.bin"] {
+            std::fs::hard_link(t.root.join("one.bin"), t.root.join(name)).unwrap();
+        }
+        // As an MFT scan finds them: counted once.
+        let mut ix = t.index();
+        for (name, flag) in [("one.bin", FLAG_LINKED), ("two.bin", FLAG_HARDLINK), ("three.bin", FLAG_HARDLINK)] {
+            let n = ix.find(&t.path(name)).unwrap();
+            ix.nodes[n as usize].flags |= flag;
+        }
+        let shared = Arc::new(RwLock::new(Index::load_from(&mut ix.to_bytes().as_slice()).unwrap()));
+        let size = || t.size(&shared.read().unwrap(), "");
+        assert_eq!(size(), Some(50));
+        let seen = Arc::new(Seen::default());
+        let w = start(&t.drive, Some(shared.clone()), seen.clone());
+        // As "독립된 파일로 만들기" does it: a copy takes the name.
+        let unlink = |name: &str| {
+            let temp = t.root.join(format!(".{name}.ff-unlink"));
+            std::fs::copy(t.root.join(name), &temp).unwrap();
+            let wide = |p: &Path| win::wide(&p.to_string_lossy());
+            let flags = windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING;
+            let ok = unsafe {
+                windows_sys::Win32::Storage::FileSystem::MoveFileExW(wide(&temp).as_ptr(), wide(&t.root.join(name)).as_ptr(), flags)
+            };
+            assert_ne!(ok, 0);
+        };
+        unlink("two.bin");
+        wait_for("the new file to be counted", || size() == Some(100));
+        assert!(seen.stale.lock().unwrap().is_empty());
+        // The counted name: its bytes are now counted by no name, which only a full scan puts right.
+        unlink("one.bin");
+        wait_for("the lost link to be told", || w.status().links_lost());
+        wait_for("the copy to be counted", || size() == Some(100));
+        drop(w);
+        gone_soon(&t.root);
+    }
+
+    #[test]
+    fn a_hard_link_made_anew_stays_one() {
+        let t = Tree::new("relinked");
+        t.write("one.bin", 50);
+        std::fs::hard_link(t.root.join("one.bin"), t.root.join("two.bin")).unwrap();
+        let mut ix = t.index();
+        let two = ix.find(&t.path("two.bin")).unwrap();
+        ix.nodes[two as usize].flags |= FLAG_HARDLINK;
+        let mut ix = Index::load_from(&mut ix.to_bytes().as_slice()).unwrap();
+        std::fs::remove_file(t.root.join("two.bin")).unwrap();
+        std::fs::hard_link(t.root.join("one.bin"), t.root.join("two.bin")).unwrap();
+        settle(&mut ix, vec![Change::Removed(t.path("two.bin")), Change::Added(t.path("two.bin"))]);
+        assert_eq!(t.size(&ix, ""), Some(50));
     }
 
     #[test]
