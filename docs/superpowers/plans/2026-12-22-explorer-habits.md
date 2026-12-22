@@ -97,8 +97,8 @@ Design: `static RUNS: Mutex<HashMap<String, Arc<AtomicBool>>>`; a guard register
 **Interfaces:** Produces, importing nothing at run time:
 - `pageStep(key: string, focus: number, count: number, page: number): number | null`
 - `keysOf(name: string): string`
-- `typedKey(ev: { key: string; code: string }): string | null`
-- `findTyped(names: string[], focus: number, typed: string): number`
+- `typedKey(ev: { key: string; code: string }): { key: string; hangul: boolean } | null` (`hangul`: the key came as Korean, a jamo or an IME's "Process")
+- `findTyped(names: string[], focus: number, typed: string, hangul?: boolean): number`
 - FileTable and GridView prop `onPage?(items: number): void`: how many items one page moves.
 
 - [ ] **Step 1: Failing tests**
@@ -123,12 +123,12 @@ test("names as two-set keys", () => {
   assert.equal(keysOf("ㅋㅋ"), "zz");
 });
 test("a key as typed", () => {
-  assert.equal(typedKey({ key: "a", code: "KeyA" }), "a");
-  assert.equal(typedKey({ key: "A", code: "KeyA" }), "a");
-  assert.equal(typedKey({ key: "ㅁ", code: "KeyA" }), "a");
-  assert.equal(typedKey({ key: "Process", code: "KeyA" }), "a");
-  assert.equal(typedKey({ key: "Process", code: "Digit1" }), "1");
-  assert.equal(typedKey({ key: "_", code: "Minus" }), "_");
+  assert.deepEqual(typedKey({ key: "a", code: "KeyA" }), { key: "a", hangul: false });
+  assert.deepEqual(typedKey({ key: "A", code: "KeyA" }), { key: "a", hangul: false });
+  assert.deepEqual(typedKey({ key: "ㅁ", code: "KeyA" }), { key: "a", hangul: true });
+  assert.deepEqual(typedKey({ key: "Process", code: "KeyA" }), { key: "a", hangul: true });
+  assert.deepEqual(typedKey({ key: "Process", code: "Digit1" }), { key: "1", hangul: true });
+  assert.deepEqual(typedKey({ key: "_", code: "Minus" }), { key: "_", hangul: false });
   assert.equal(typedKey({ key: "Enter", code: "Enter" }), null);
   assert.equal(typedKey({ key: "Process", code: "Enter" }), null);
 });
@@ -145,10 +145,16 @@ test("going to what was typed", () => {
   assert.equal(findTyped(n, 5, "anw"), 6);
   assert.equal(findTyped(n, 0, "zz"), -1);
   assert.equal(findTyped(n, 5, "1"), 0);
+  // The letters as they are first, the same keys in Korean when no name has them; the other way
+  // round when the key came as Korean.
+  assert.equal(findTyped(n, -1, "a", true), 5);
+  assert.equal(findTyped(n, 5, "a", true), 6);
+  assert.equal(findTyped(n, 6, "a", true), 5);
+  assert.equal(findTyped(n, -1, "al", true), 3);
 });
 ```
 
-- [ ] **Step 2–4:** `npm test` fails, implement, passes. A name matches when its lower-case NFC form or its `keysOf` begins with what was typed.
+- [ ] **Step 2–4:** `npm test` fails, implement, passes. A name matches as letters (its lower-case NFC form begins with what was typed) or as keys (its `keysOf` does). Tried in this order, the first that finds a name wins: all that was typed as letters, then as keys; then, when it is one key repeated, that key alone as letters, then as keys. `hangul` swaps letters and keys. One key alone (also repeated) looks from after the focus, more keys from the focus itself; both go around.
 - [ ] **Step 5: Wiring.** In the key handler after the tree/map return: `pageStep` with no Ctrl/Alt/Meta, like the arrows (Shift: range; a focused button is blurred). Letters: no Ctrl/Alt/Meta, not `isComposing`-dependent; what was typed is kept in a ref, forgotten 1 s after the last key, on another folder, search or view, and on any other handled key; a Space counts only after another letter, and never on a focused button; a hit is `select(i, "single")`, no hit changes nothing. The handler's `typing` also covers `<textarea>` and `<select>`. One page is `max(1, floor(height / ROW) - 1)` rows in the list and `max(1, floor(height / TILE_H)) * columns` tiles in the grid.
 - [ ] **Step 6: After a delete** (`doDelete`): when nothing chosen is left because it was deleted, `next` is selected as well as focused, in list and grid only (not in the tree or map, and not when the user chose something else meanwhile). Mind rows the live watcher took away before the answer came.
 - [ ] **Step 7:** `npx tsc --noEmit`, `npm test`, `npx vite build --outDir D:/ff-qa/vite-out --emptyOutDir`; commit `list: Home/End/PageUp/PageDown, type to go to a name, next item after a delete`.
