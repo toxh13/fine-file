@@ -806,6 +806,9 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   // A plan being made from the menu (rules, or asking an AI), for the status bar; one at a time.
   const [working, setWorking] = useState<string | null>(null);
   const planning = useRef(false);
+  // The AI asked for that plan is being waited for: the request's id (ai.stop), and whether "멈추기" was pressed.
+  const [asking, setAsking] = useState<{ run: string; stopping: boolean } | null>(null);
+  const stoppedRun = useRef<string | null>(null);
   // "보내기" in an AI preview: what goes is being made again to compare with what was shown.
   const [sendCheck, setSendCheck] = useState(false);
   // v0.9: AI 검색, the search box's "AI" mode. Typing searches nothing (jev bills each run, a
@@ -2703,11 +2706,24 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     const label = AI_ITEMS.find((a) => a.task === task)?.label ?? "AI";
     setWorking(`AI에게 묻는 중… (${label})`);
     toast("AI에게 계획을 묻는 중이에요. 몇십 초 걸릴 수 있어요. 받은 계획은 실행하기 전에 확인할 수 있어요");
+    const run = crypto.randomUUID();
+    setAsking({ run, stopping: false });
     try {
-      showPlan((await ai.plan(task, at)).id);
+      showPlan((await ai.plan(task, at, run)).id);
     } catch (err) {
-      toast(`계획을 받지 못했어요: ${err}`, "error");
+      if (stoppedRun.current === run) toast("멈췄어요. API로 이미 보낸 요청은 요금이 나올 수 있어요.");
+      else toast(`계획을 받지 못했어요: ${err}`, "error");
+    } finally {
+      setAsking(null);
     }
+  };
+
+  /** "멈추기" in the status bar, once a request; an answer that comes first is still shown. */
+  const stopAiPlan = (run: string) => {
+    if (stoppedRun.current === run) return;
+    stoppedRun.current = run;
+    setAsking({ run, stopping: true });
+    ai.stop(run).catch(() => {});
   };
 
   /** "정리 계획 만들기 ▸" → an AI plan. AI off (or no key): says how to turn it on and opens the settings. */
@@ -3525,6 +3541,17 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
           <span className="working" role="status">
             {working}
           </span>
+        )}
+        {/* Beside the status text, not in it: that is read out as it changes. */}
+        {asking && (
+          <button
+            type="button"
+            className="btn small working-stop"
+            disabled={asking.stopping}
+            onClick={() => stopAiPlan(asking.run)}
+          >
+            {asking.stopping ? "멈추는 중…" : "멈추기"}
+          </button>
         )}
         {/* The admin session (one UAC prompt, read-only, ends by itself): only the tab shown asks after it. */}
         {active && <AdminBar />}

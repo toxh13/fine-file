@@ -1433,3 +1433,9 @@ input {
 .status .working {
   color: var(--accent);
 }
+
+/* Its "멈추기": next to the text, and no taller than the status line. */
+.status .btn.working-stop {
+  height: 20px;
+  margin: -3px 0 -3px -10px;
+}
