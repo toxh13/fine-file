@@ -95,14 +95,14 @@ pub struct PlacesConfig {
 impl PlacesConfig {
     /// The config as it can be kept: shortcuts with an absolute path (a
     /// drive letter), each folder once (case does not matter), at most
-    /// MAX_PINS; names trimmed; ids well formed and each once. What does not
+    /// MAX_PINS; labels trimmed; ids well formed and each once. What does not
     /// fit is dropped, so a file edited by hand never stops the app.
     fn tidy(self) -> Self {
         let mut seen = HashSet::new();
         let pinned = self
             .pinned
             .into_iter()
-            .filter_map(|p| Some(Pin { path: normalize_abs(p.path.trim())?, label: clean_label(p.label) }))
+            .filter_map(|p| Some(Pin { path: normalize_abs(&p.path)?, label: clean_label(p.label) }))
             .filter(|p| seen.insert(p.path.to_lowercase()))
             .take(MAX_PINS)
             .collect();
@@ -112,10 +112,10 @@ impl PlacesConfig {
     /// The config the window sent, tidied; refused when a shortcut's path
     /// is not absolute or there are more than MAX_PINS of them.
     fn checked(self) -> Result<Self, String> {
-        if let Some(bad) = self.pinned.iter().find(|p| normalize_abs(p.path.trim()).is_none()) {
+        if let Some(bad) = self.pinned.iter().find(|p| normalize_abs(&p.path).is_none()) {
             return Err(format!("바로 가기 경로가 올바르지 않아요. 드라이브 문자부터 쓴 전체 경로여야 해요 ({})", bad.path));
         }
-        let distinct = self.pinned.iter().filter_map(|p| normalize_abs(p.path.trim())).map(|p| p.to_lowercase()).collect::<HashSet<_>>();
+        let distinct = self.pinned.iter().filter_map(|p| normalize_abs(&p.path)).map(|p| p.to_lowercase()).collect::<HashSet<_>>();
         if distinct.len() > MAX_PINS {
             return Err(format!("바로 가기는 {MAX_PINS}개까지 만들 수 있어요"));
         }

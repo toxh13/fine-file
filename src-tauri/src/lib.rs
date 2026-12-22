@@ -1295,7 +1295,8 @@ fn indexed_listing(ix: &Index, path: &str) -> Option<(EntryInfo, Vec<EntryInfo>)
 
 fn live_list(path: &str) -> Result<Vec<EntryInfo>, String> {
     use std::os::windows::fs::MetadataExt;
-    let read = std::fs::read_dir(path).map_err(|e| format!("폴더를 열 수 없어요: {e}"))?;
+    // Exactly this folder: plain Win32 parsing would list `foo` for `foo `.
+    let read = std::fs::read_dir(win::verbatim(Path::new(path))).map_err(|e| format!("폴더를 열 수 없어요: {e}"))?;
     Ok(read
         .flatten()
         .filter_map(|e| {
@@ -1305,7 +1306,7 @@ fn live_list(path: &str) -> Result<Vec<EntryInfo>, String> {
             let is_dir = attrs & 0x10 != 0;
             Some(EntryInfo {
                 name: e.file_name().to_string_lossy().into_owned(),
-                path: e.path().to_string_lossy().into_owned(),
+                path: Path::new(path).join(e.file_name()).to_string_lossy().into_owned(),
                 is_dir,
                 size: if is_dir { 0 } else { m.file_size() },
                 alloc: 0,
