@@ -1273,7 +1273,6 @@ struct Applied {
 fn apply(ix: &mut Index, changes: &[Change], prep: Prepared, unit: u64, noted: &mut Noted) -> Applied {
     let roots: HashSet<String> = prep.walks.iter().map(|(p, _)| p.to_ascii_lowercase()).collect();
     let mut walks: HashMap<String, Vec<RawEntry>> = prep.walks.into_iter().collect();
-    let links = ix.linked_removed();
     let mut a = Apply {
         ix,
         disk: prep.disk,
@@ -1329,7 +1328,10 @@ fn apply(ix: &mut Index, changes: &[Change], prep: Prepared, unit: u64, noted: &
     let mut dirs: Vec<String> = if full { Vec::new() } else { a.touched.iter().map(|&n| a.ix.path_of(n)).collect() };
     dirs.sort();
     dirs.dedup();
-    Applied { dirs, full, removed, later: a.later, links_lost: a.ix.linked_removed() != links }
+    // Any so far, not only in this batch: the app takes what it deletes out
+    // of the index itself (`trash_paths`, `purge`), before the watcher hears of it.
+    let links_lost = a.ix.linked_removed() != 0;
+    Applied { dirs, full, removed, later: a.later, links_lost }
 }
 
 /// The paths that lie inside no other one, sorted, and whether there were
@@ -2314,6 +2316,21 @@ mod tests {
         std::fs::hard_link(t.root.join("one.bin"), t.root.join("two.bin")).unwrap();
         settle(&mut ix, vec![Change::Removed(t.path("two.bin")), Change::Added(t.path("two.bin"))]);
         assert_eq!(t.size(&ix, ""), Some(50));
+    }
+
+    #[test]
+    fn a_counted_hard_link_the_app_moved_to_the_bin_is_flagged() {
+        let t = Tree::new("trashed");
+        t.write("one.bin", 5);
+        let mut ix = t.index();
+        let one = ix.find(&t.path("one.bin")).unwrap();
+        ix.nodes[one as usize].flags |= FLAG_LINKED;
+        // `trash_paths` takes it out of the index itself, before the watcher hears of it.
+        std::fs::rename(t.root.join("one.bin"), t.root.join("$R1.bin")).unwrap();
+        ix.remove(one);
+        let bin = Change::Renamed(t.path("one.bin"), t.path("$R1.bin"));
+        assert!(run(&mut ix, vec![bin]).links_lost);
+        assert_eq!(t.size(&ix, ""), Some(5));
     }
 
     #[test]
