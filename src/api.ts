@@ -715,9 +715,16 @@ export interface ProgramRef {
   kind: "win32" | "store";
 }
 
+/** programs_list: the programs, and why a part of what it was asked to read is missing (null: nothing is). */
+export interface ProgramList {
+  programs: Program[];
+  /** The Prefetch record was asked for, but could not be read. */
+  prefetch_error: string | null;
+}
+
 export const v07 = {
   syncDrive: (drive: string) => invoke<ScanResult>("sync_drive", { drive }),
-  programs: (withPrefetch = false) => invoke<Program[]>("programs_list", { withPrefetch }),
+  programs: (withPrefetch = false) => invoke<ProgramList>("programs_list", { withPrefetch }),
   /** Starts the program's own uninstaller (a Store app: removed for this account). It never deletes folders itself. */
   uninstall: (id: string) => invoke<void>("program_uninstall", { id }),
   /**

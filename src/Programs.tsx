@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { v04, v07, type Leftover, type Plan, type Program } from "./api";
+import { v04, v07, type Leftover, type Plan, type Program, type ProgramList } from "./api";
 import { ensureAdmin } from "./AdminSession";
 import { Dialog } from "./Duplicates";
 import { filetimeToDate, formatSize, parentOf, shown } from "./format";
@@ -202,6 +202,15 @@ export function Programs({
   const [starting, setStarting] = useState<string | null>(null);
   const loadSeq = useRef(0);
 
+  /** Shows a list read, and says what of it could not be. */
+  const show = useCallback((l: ProgramList, prefetch: boolean) => {
+    setList(l.programs);
+    setWithPrefetch(prefetch && !l.prefetch_error);
+    if (l.prefetch_error) {
+      setPrefetchNote({ text: `Windows 미리 읽기 기록을 읽지 못해서, 그 기록 없이 보여 줘요: ${l.prefetch_error}`, error: true });
+    }
+  }, []);
+
   const load = useCallback(async (prefetch: boolean) => {
     const seq = ++loadSeq.current;
     setLoading(true);
@@ -209,14 +218,13 @@ export function Programs({
     try {
       const l = await v07.programs(prefetch);
       if (!alive.current || seq !== loadSeq.current) return;
-      setList(l);
-      setWithPrefetch(prefetch);
+      show(l, prefetch);
     } catch (err) {
       if (alive.current && seq === loadSeq.current) setListError(errText(err));
     } finally {
       if (alive.current && seq === loadSeq.current) setLoading(false);
     }
-  }, []);
+  }, [show]);
 
   useEffect(() => {
     void load(false);
@@ -252,11 +260,12 @@ export function Programs({
       const l = await v07.programs(true);
       if (!alive.current) return;
       ++loadSeq.current;
-      setList(l);
       setListError(null);
       setLoading(false);
-      setWithPrefetch(true);
-      setPrefetchNote({ text: "Windows 미리 읽기 기록까지 반영했어요. 어떻게 실행했든 마지막으로 쓴 때가 더 정확해요." });
+      show(l, true);
+      if (!l.prefetch_error) {
+        setPrefetchNote({ text: "Windows 미리 읽기 기록까지 반영했어요. 어떻게 실행했든 마지막으로 쓴 때가 더 정확해요." });
+      }
     } catch (err) {
       if (alive.current) setPrefetchNote({ text: `미리 읽기 기록을 읽지 못했어요: ${errText(err)}`, error: true });
     } finally {

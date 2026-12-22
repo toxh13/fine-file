@@ -116,6 +116,8 @@ const NO_POWERSHELL: &str = "Windows PowerShell을 실행할 수 없어요";
 const STORE_SLOW: &str = "Store 앱 목록을 받아 오는 데 너무 오래 걸려서 그만뒀어요";
 const STORE_FAILED: &str = "Store 앱 목록을 받아 오지 못했어요";
 const REMOVE_FAILED: &str = "앱을 지우지 못했어요";
+const NO_PREFETCH: &str = "남은 기록이 없어요. Windows가 이 PC에서는 기록하지 않는 것일 수 있어요";
+const NO_ADMIN: &str = "관리자 모드가 꺼져 있어요";
 const SCAN_FIRST: &str = "Program Files·AppData가 있는 드라이브를 먼저 스캔해 주세요. 남은 폴더는 스캔 결과에서 찾아요";
 const NOT_LEFTOVER: &str = "남은 폴더 목록에 없는 항목이 있어요. 목록을 새로 고친 뒤 다시 골라 주세요";
 const NOTHING_PICKED: &str = "정리할 폴더를 하나 이상 골라 주세요";
@@ -147,6 +149,15 @@ pub struct Program {
     pub machine_wide: bool,
 }
 
+/// What `programs_list` gives: the programs, and why a part of what it was
+/// asked to read is not in them (Korean), so the window can say so.
+#[derive(Serialize, Clone, Debug)]
+pub struct ProgramList {
+    pub programs: Vec<Program>,
+    /// The Prefetch records were asked for, but could not be read.
+    pub prefetch_error: Option<String>,
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct Leftover {
     pub path: String,
@@ -162,14 +173,15 @@ pub struct Leftover {
 /// Installed programs, biggest first. `with_prefetch` also reads Windows'
 /// Prefetch folder through the admin session (if one is open) for last-run times.
 #[tauri::command]
-pub async fn programs_list(with_prefetch: bool, state: tauri::State<'_, crate::AppState>) -> Result<Vec<Program>, String> {
+pub async fn programs_list(with_prefetch: bool, state: tauri::State<'_, crate::AppState>) -> Result<ProgramList, String> {
     let all = state.all();
-    let prefetch = if with_prefetch { prefetch_runs().await } else { Vec::new() };
+    let read = if with_prefetch { prefetch_runs().await } else { Ok(Vec::new()) };
+    let (prefetch, prefetch_error) = read.map_or_else(|why| (Vec::new(), Some(why)), |runs| (runs, None));
     crate::blocking(move || {
         let evidence = Evidence { launches: launches(), prefetch: prefetch_map(&prefetch), access_kept: last_access_kept() };
         let mut programs: Vec<Program> = installed(&Indexes::of(all), &evidence, STORE_FRESH).into_iter().map(|f| f.program).collect();
         programs.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-        programs
+        ProgramList { programs, prefetch_error }
     })
     .await
 }
@@ -1403,31 +1415,34 @@ fn prefetch_map(runs: &[(String, i64)]) -> HashMap<String, i64> {
 /// The Prefetch files' names and times, when Windows lets the app see them:
 /// this app runs elevated, or an admin session is open (it is never started
 /// here, so no UAC prompt comes of it).
-async fn prefetch_runs() -> Vec<(String, i64)> {
-    let Some(windows) = known_folder(&FOLDERID_Windows) else { return Vec::new() };
+async fn prefetch_runs() -> Result<Vec<(String, i64)>, String> {
+    let windows = known_folder(&FOLDERID_Windows).ok_or(NO_PREFETCH)?;
     let dir = format!(r"{windows}\Prefetch");
-    let files: Vec<(String, i64)> = if win::is_elevated() {
-        crate::blocking(move || {
-            let Ok(read) = std::fs::read_dir(&dir) else { return Vec::new() };
-            read.flatten()
-                .filter_map(|e| {
-                    let t = e.metadata().ok()?.modified().ok().and_then(filetime_of)?;
-                    Some((e.file_name().to_string_lossy().into_owned(), t))
-                })
-                .collect()
-        })
-        .await
-        .unwrap_or_default()
+    let files = if win::is_elevated() {
+        crate::blocking(move || files_with_times(Path::new(&dir))).await??
+    } else if crate::admin::admin_session_status().await?.active {
+        crate::admin::admin_list(dir).await?.into_iter().filter(|e| !e.is_dir).map(|e| (e.name, e.modified)).collect()
     } else {
-        match crate::admin::admin_session_status().await {
-            Ok(s) if s.active => crate::admin::admin_list(dir)
-                .await
-                .map(|entries| entries.into_iter().filter(|e| !e.is_dir).map(|e| (e.name, e.modified)).collect())
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        }
+        return Err(NO_ADMIN.into());
     };
-    files.into_iter().filter_map(|(name, t)| prefetch_exe(&name).map(|exe| (exe, t))).collect()
+    prefetch_starts(files)
+}
+
+fn files_with_times(dir: &Path) -> Result<Vec<(String, i64)>, String> {
+    let read = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    Ok(read
+        .flatten()
+        .filter_map(|e| {
+            let t = e.metadata().ok()?.modified().ok().and_then(filetime_of)?;
+            Some((e.file_name().to_string_lossy().into_owned(), t))
+        })
+        .collect())
+}
+
+/// The starts that Prefetch files (name, time) tell of; an error when they tell of none.
+fn prefetch_starts(files: Vec<(String, i64)>) -> Result<Vec<(String, i64)>, String> {
+    let runs: Vec<(String, i64)> = files.into_iter().filter_map(|(name, t)| prefetch_exe(&name).map(|exe| (exe, t))).collect();
+    if runs.is_empty() { Err(NO_PREFETCH.into()) } else { Ok(runs) }
 }
 
 /// Whether NTFS keeps last-access times, by NtfsDisableLastAccessUpdate:
@@ -2437,6 +2452,16 @@ mod tests {
         assert!(!access_updates_on(None));
         assert!(is_generic_exe("unins000.exe") && is_generic_exe("Uninstall.exe") && is_generic_exe("setup.exe"));
         assert!(!is_generic_exe("7zFM.exe") && !is_generic_exe("Code.exe"));
+    }
+
+    #[test]
+    fn a_prefetch_folder_that_tells_nothing_says_so() {
+        let runs = prefetch_starts(vec![("A.EXE-1A2B3C4D.pf".into(), 5), ("Layout.ini".into(), 9)]);
+        assert_eq!(runs, Ok(vec![("a.exe".to_string(), 5)]));
+        // A folder that has no records (Windows keeps none on some PCs), or one not read at all.
+        assert!(prefetch_starts(vec![("Layout.ini".into(), 9)]).is_err());
+        let gone = std::env::temp_dir().join(format!("ff-no-such-prefetch-{}", std::process::id()));
+        assert!(files_with_times(&gone).is_err());
     }
 
     #[test]
