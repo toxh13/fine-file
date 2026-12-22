@@ -394,6 +394,22 @@ pub(crate) fn clean_text(s: &str, max: usize) -> String {
     cut
 }
 
+/// A name as listed for a model, which names the item by it: its spaces are
+/// kept as they are (two in a row, U+202F, U+3000: made plain, the name would
+/// find nothing, or another item). What would break its line is written as a
+/// mark that no name can hold (`<U+0085>`), so it matches no item at all.
+fn listed_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            out.push_str(&format!("<U+{:04X}>", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// An answer for the UI: line breaks kept, other control characters dropped, at most 6000 characters.
 fn clean_answer(s: &str) -> String {
     let kept: String = s.trim().chars().filter(|&c| c == '\n' || !c.is_control()).take(6000).collect();
@@ -496,7 +512,12 @@ pub(crate) fn normalize_abs(path: &str) -> Option<String> {
 
 /// A path a model gave, relative to `root` (or absolute), as an absolute path.
 fn resolve(root: &str, given: &str) -> Option<String> {
-    let g = given.trim().replace('/', "\\");
+    resolve_exact(root, given.trim())
+}
+
+/// `resolve` with the spaces around `given` taken as part of the name.
+fn resolve_exact(root: &str, given: &str) -> Option<String> {
+    let g = given.replace('/', "\\");
     if g.starts_with('\\') {
         return None;
     }
@@ -724,7 +745,7 @@ fn row(e: &EntryInfo, sized: bool) -> String {
     if e.system {
         cat.push_str(", 시스템 속성");
     }
-    format!("{} | {} | {size} | {files} | {} | {cat}", kind(e), clean_text(&e.name, 255), date(e.modified))
+    format!("{} | {} | {size} | {files} | {} | {cat}", kind(e), listed_name(&e.name), date(e.modified))
 }
 
 fn live_children(ix: &Index, n: u32) -> Vec<u32> {
@@ -790,7 +811,7 @@ fn summary_indexed(ix: &Index, n: u32) -> String {
             out.line("큰 폴더 안 (2단계, 폴더마다 큰 것부터)");
             header = true;
         }
-        out.line(format!("[{}]", clean_text(ix.name(d), 255)));
+        out.line(format!("[{}]", listed_name(ix.name(d))));
         for &s in sub.iter().take(DEEP_ITEMS) {
             out.line(format!("  {}", row(&ix.info(s), true)));
         }
@@ -2261,7 +2282,10 @@ impl Space<'_, '_> {
         if !self.rules.allowed.contains(&action.as_str()) {
             return Err(format!("이 계획에서 쓸 수 없는 동작이에요 ({})", clean_text(&action, 20)));
         }
-        let from = resolve(self.rules.root, text("from").ok_or("from이 없어요")?).ok_or("경로가 올바르지 않아요")?;
+        let trimmed = text("from").ok_or("from이 없어요")?;
+        // An item whose name begins or ends with a space is that item, not the one named without it.
+        let from = o["from"].as_str().and_then(|f| resolve_exact(self.rules.root, f)).filter(|f| disk(f).is_some());
+        let from = from.or_else(|| resolve(self.rules.root, trimmed)).ok_or("경로가 올바르지 않아요")?;
         let from_l = lower(&from);
         if !under(&from_l, &self.root) {
             return Err(OUTSIDE.into());
@@ -3725,6 +3749,35 @@ mod tests {
         assert_eq!(kept, ["mkdir box2", "move x.txt", "rename E.TXT"]);
         assert_eq!(c.dropped.len(), 11, "{:?}", c.dropped);
         assert!(c.dropped[0].1.contains("덮어쓰지 않아요"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A model names an item as it is listed: the name must find that item,
+    /// and never another one.
+    #[test]
+    fn listed_names_with_odd_spaces_find_their_own_item() {
+        let root = temp_root("spaces");
+        let odd = ["a  b.txt", "샷 3.04\u{202F}PM.png", "보고서\u{A0}\u{3000}최종.hwp", " c.txt"];
+        // The names the odd ones would be with their spaces made plain.
+        for name in odd.iter().copied().chain(["a b.txt", "c.txt", "x y.txt", "x\u{85}y.txt"]) {
+            fs::write(root.join(name), name).unwrap();
+        }
+        let text = summary_live(&root.to_string_lossy()).unwrap();
+        let listed: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("파일 | ")?.split(" | ").next()).collect();
+        for (i, name) in odd.iter().enumerate() {
+            assert!(listed.contains(name), "{name:?} in {listed:?}");
+            let ext = extension(name);
+            let c = check(&root, &AI_ACTIONS, &[step("rename", name, Some(&format!("새 이름 {i}.{ext}")))]);
+            assert!(c.dropped.is_empty(), "{:?}", c.dropped);
+            assert_eq!(last(&c.steps[0].from), *name);
+        }
+        // Spaces the model itself added around a name are still passed over.
+        assert_eq!(last(&check(&root, &AI_ACTIONS, &[step("rename", " a b.txt ", Some("d.txt"))]).steps[0].from), "a b.txt");
+        // A character that would break the line is shown as a mark no name can hold.
+        assert_eq!(listed.iter().filter(|n| **n == "x y.txt").count(), 1, "{listed:?}");
+        assert!(listed.contains(&"x<U+0085>y.txt"), "{listed:?}");
+        let c = check(&root, &AI_ACTIONS, &[step("rename", "x<U+0085>y.txt", Some("z.txt"))]);
+        assert!(c.steps.is_empty() && c.dropped.len() == 1);
         let _ = fs::remove_dir_all(&root);
     }
 
