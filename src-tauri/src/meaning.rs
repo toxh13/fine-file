@@ -841,15 +841,17 @@ fn read_small(path: &str) -> Option<String> {
 
 /// Korean particles that end a word (`계약서를` → `계약서`), longest first.
 const PARTICLES: [&str; 19] = ["에서", "에게", "한테", "으로", "이랑", "로", "에", "의", "은", "는", "이", "가", "을", "를", "과", "와", "도", "만", "랑"];
-/// Words that say nothing about which file, in Korean and in English.
+/// Words that say nothing about which file, in Korean and in English. `stem`
+/// leaves a particle on one syllable (`주가`, `내과` are words), so those of
+/// one syllable are here (and in PERIOD_WORDS) with theirs too.
 const FILLER: &[&str] = &[
-    "파일", "파일들", "자료", "찾아줘", "찾아", "찾기", "찾는", "줘", "주세요", "받은", "있는", "했던", "있던", "그", "거", "것", "좀", "내", "나", "제",
+    "파일", "파일들", "자료", "찾아줘", "찾아", "찾기", "찾는", "줘", "주세요", "받은", "있는", "했던", "있던", "그", "거", "것", "것을", "것은", "것이", "것도", "것들", "좀", "내", "나", "제",
     "관련", "같은", "어디", "그거", "이거", "저거", "그걸", "이걸", "저걸", "나의", "내가", "제가", "저의", "우리", "my", "me", "the", "an", "of", "in",
     "on", "at", "to", "for", "from", "with", "and", "or", "is", "are", "this", "that", "some", "file", "files", "find", "search", "show", "where",
 ];
 /// Words for when, which the route's period already holds.
 const PERIOD_WORDS: &[&str] = &[
-    "오늘", "어제", "그제", "그저께", "엊그제", "이번", "주", "달", "올해", "금년", "작년", "작년도", "지난해", "전년", "재작년", "지난", "최근", "예전",
+    "오늘", "어제", "그제", "그저께", "엊그제", "이번", "주", "주에", "달", "달에", "달의", "올해", "금년", "작년", "작년도", "지난해", "전년", "재작년", "지난", "최근", "예전",
     "전에", "전", "이번주", "이번달", "지난주", "지난달", "저번", "저번주", "저번달", "요즘", "옛날", "today", "yesterday", "last", "past", "recent",
     "recently", "week", "weeks", "month", "months", "year", "years", "ago",
 ];
@@ -1342,6 +1344,10 @@ mod tests {
         assert_eq!(terms_of("그거 찾아줘", None), Vec::<String>::new());
         assert_eq!(terms_of("나의 이거 저거 내가 받은", None), Vec::<String>::new());
         assert_eq!(terms_of("지난해 저번주 저번달 그저께", None), Vec::<String>::new());
+        // Particles on one-syllable words for when, and on "것"; a word they only look like stays.
+        assert_eq!(terms_of("이번 달에 받은 책", None), ["책"]);
+        assert_eq!(terms_of("지난 주에는 이번 달의 것을 것들", None), Vec::<String>::new());
+        assert_eq!(terms_of("주가 내과 나이 주의 제도", None), ["주가", "내과", "나이", "주의", "제도"]);
         assert_eq!(terms_of("find my tax files from last year", Some("document")), ["tax"]);
         assert_eq!(terms_of("photos of the trip to Jeju", Some("image")), ["trip", "jeju"]);
         // Words for the kind asked for go, as 문서 does.
