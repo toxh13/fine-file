@@ -574,6 +574,13 @@ impl Index {
         self.nodes.get(i as usize).is_some_and(|n| n.flags & (FLAG_DIR | FLAG_DELETED) == FLAG_DIR)
     }
 
+    /// What item `i` adds to its folder's size: nothing for a further name
+    /// of a file counted already (a hard link).
+    pub fn counted_size(&self, i: u32) -> u64 {
+        let n = &self.nodes[i as usize];
+        if n.flags & FLAG_HARDLINK != 0 { 0 } else { n.size }
+    }
+
     pub fn info(&self, i: u32) -> EntryInfo {
         let n = &self.nodes[i as usize];
         EntryInfo {

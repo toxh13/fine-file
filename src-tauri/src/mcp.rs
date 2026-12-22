@@ -486,12 +486,13 @@ impl<H: Host> Server<H> {
             return Ok(out);
         }
         let mut kids: Vec<u32> = live_children(&ix, node).collect();
-        kids.sort_by_key(|&c| Reverse(ix.nodes[c as usize].size));
+        // Of one file's names, the one that counts comes first.
+        kids.sort_by_key(|&c| Reverse((ix.nodes[c as usize].size, ix.counted_size(c))));
         out["entries"] = json!(kids.len());
         out["folders"] = json!(kids.iter().filter(|&&c| ix.nodes[c as usize].flags & FLAG_DIR != 0).count());
         let rest = kids.split_off(top.min(kids.len()));
         out["biggest"] = kids.iter().map(|&c| item(&ix.info(c))).collect();
-        out["rest"] = json!({ "count": rest.len(), "size": rest.iter().map(|&c| ix.nodes[c as usize].size).sum::<u64>() });
+        out["rest"] = json!({ "count": rest.len(), "size": rest.iter().map(|&c| ix.counted_size(c)).sum::<u64>() });
         if n.flags & (FLAG_REPARSE | FLAG_NOT_LINK) == FLAG_REPARSE && kids.is_empty() {
             out["note"] = json!(LINK_NOT_SCANNED);
         }
@@ -1539,6 +1540,26 @@ mod tests {
         assert_eq!(summary["rest"], json!({ "count": 1, "size": 100 }));
 
         assert_eq!(replies[3], json!({ "jsonrpc": "2.0", "id": 4, "result": {} }));
+    }
+
+    /// Another name of a file takes no room of its own: the rest is what the
+    /// folder's size still holds after the biggest.
+    #[test]
+    fn the_rest_of_a_folder_leaves_out_further_hard_links() {
+        let entries = vec![
+            raw(1, 1, ".", true, 0),
+            raw(2, 1, "Stuff", true, 0),
+            RawEntry { flags: FLAG_HARDLINK, ..raw(3 | 1 << 48, 2, "a link.iso", false, 1000) },
+            raw(3, 2, "big.iso", false, 1000),
+            raw(4, 2, "a.txt", false, 100),
+        ];
+        let fake = Fake::default();
+        fake.indexes.borrow_mut().insert("D:".into(), Index::build("D:", "test", 0, entries, 1));
+        let mut server = Server::new(Fake { indexed: ["D:".to_string()].into(), ..fake });
+        let summary = tool_json(&talk(&mut server, &[call(1, "folder_summary", json!({ "path": r"D:\Stuff", "top": 1 }))])[0]);
+        assert_eq!(summary["size"], 1100);
+        assert_eq!(summary["biggest"][0]["name"], "big.iso");
+        assert_eq!(summary["rest"], json!({ "count": 2, "size": 100 }));
     }
 
     #[test]

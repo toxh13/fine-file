@@ -760,7 +760,8 @@ fn row(e: &EntryInfo, sized: bool) -> String {
 
 fn live_children(ix: &Index, n: u32) -> Vec<u32> {
     let mut kids: Vec<u32> = ix.children_of(n).filter(|&c| ix.nodes[c as usize].flags & FLAG_DELETED == 0).collect();
-    kids.sort_by_key(|&c| std::cmp::Reverse(ix.nodes[c as usize].size));
+    // Of one file's names (hard links), the one that counts comes first.
+    kids.sort_by_key(|&c| std::cmp::Reverse((ix.nodes[c as usize].size, ix.counted_size(c))));
     kids
 }
 
@@ -796,7 +797,7 @@ fn summary_indexed(ix: &Index, n: u32) -> String {
         out.line(row(&ix.info(c), true));
     }
     if kids.len() > TOP {
-        let rest: u64 = kids[TOP..].iter().map(|&c| ix.nodes[c as usize].size).sum();
+        let rest: u64 = kids[TOP..].iter().map(|&c| ix.counted_size(c)).sum();
         out.line(format!("그 밖의 {}개: 모두 {}", kids.len() - TOP, human(rest)));
     }
     // A link's target is not in the index, so its (empty) listing would mislead.
@@ -826,7 +827,7 @@ fn summary_indexed(ix: &Index, n: u32) -> String {
             out.line(format!("  {}", row(&ix.info(s), true)));
         }
         if sub.len() > DEEP_ITEMS {
-            let rest: u64 = sub[DEEP_ITEMS..].iter().map(|&c| ix.nodes[c as usize].size).sum();
+            let rest: u64 = sub[DEEP_ITEMS..].iter().map(|&c| ix.counted_size(c)).sum();
             out.line(format!("  그 밖의 {}개: 모두 {}", sub.len() - DEEP_ITEMS, human(rest)));
         }
     }
@@ -3294,6 +3295,22 @@ mod tests {
         let text = summary_indexed(&ix, 0);
         assert!(text.chars().count() <= SUMMARY_CHARS + 50);
         assert!(text.contains("글자 수 제한으로"));
+    }
+
+    /// "그 밖의 N개" adds up what the folder's total still holds: further names
+    /// of one file (hard links) are counted once there.
+    #[test]
+    fn the_rest_leaves_out_further_hard_links() {
+        let e = |id: u64, parent, name: String, flags, size| RawEntry { id, parent, name, flags, size, alloc: size, modified: 0 };
+        // 100 names of one file of 1,000 bytes, in the folder and in one folder of it.
+        let mut raw = vec![e(5, 5, ".".into(), FLAG_DIR, 0), e(6, 5, "안".into(), FLAG_DIR, 0)];
+        for (id, parent) in [(10u64, 5u64), (11, 6)] {
+            raw.extend((0..100u64).map(|i| e(id | i << 48, parent, format!("{i}.bin"), if i == 0 { 0 } else { crate::index::FLAG_HARDLINK }, 1000)));
+        }
+        let text = summary_indexed(&Index::build("C:", "test", 0, raw, 5), 0);
+        assert!(text.contains("전체 2.0 KB"), "{text}");
+        let rests: Vec<&str> = text.lines().filter_map(|l| l.trim().strip_prefix("그 밖의 ")).collect();
+        assert_eq!(rests, ["41개: 모두 0 B", "94개: 모두 0 B"]);
     }
 
     #[test]
