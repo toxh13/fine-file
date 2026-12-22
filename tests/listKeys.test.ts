@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { findTyped, keysOf, pageStep, typedKey } from "../src/listKeys.ts";
+import { isInAny, pathKey } from "../src/format.ts";
+import { findTyped, keysOf, nextStaying, pageStep, typedKey } from "../src/listKeys.ts";
 
 test("Home, End and pages", () => {
   assert.equal(pageStep("Home", 5, 100, 10), 0);
@@ -59,4 +60,43 @@ test("names in both, and what an IME hides", () => {
   assert.equal(findTyped(["닭ㄳ", "쌓기"], -1, "tkgrl"), 1);
   assert.equal(findTyped(["alpha"], -1, ""), -1);
   assert.equal(findTyped([], -1, "a"), -1);
+});
+test("letters typed across 한/영, and accents", () => {
+  assert.equal(findTyped(["rk1.txt", "가1.txt"], -1, "rk1", true), 1);
+  assert.equal(findTyped(["rk1.txt", "가1.txt"], -1, "rk1"), 0);
+  assert.equal(findTyped(["elan", "étude".normalize("NFD")], -1, "é"), 1);
+  assert.equal(findTyped(["étude".normalize("NFD"), "Elan"], -1, "e"), 1);
+});
+test("in one of many folders", () => {
+  const gone = new Set(["c:\\t\\proj", "\\\\nas\\share\\a"]);
+  assert.equal(isInAny("c:\\t\\proj", gone), true);
+  assert.equal(isInAny("c:\\t\\proj\\sub\\a.txt", gone), true);
+  assert.equal(isInAny("c:\\t\\proj2", gone), false);
+  assert.equal(isInAny("c:\\t", gone), false);
+  assert.equal(isInAny("\\\\nas\\share\\a\\b", gone), true);
+  assert.equal(isInAny("\\\\nas\\share", gone), false);
+});
+test("the next row after a delete", () => {
+  /** The rows (under C:\t) and those really deleted, as the list asks it. */
+  const next = (names: string[], deleted: string[], there = names) => {
+    const path = (n: string) => `C:\\t\\${n}`;
+    const gone = new Set(deleted.map((n) => pathKey(path(n))));
+    const shown = new Set(there.map(path));
+    const i = nextStaying(names.map(path), new Set(deleted.map(path)), (p) => shown.has(p) && !isInAny(pathKey(p), gone));
+    return i < 0 ? null : names[i];
+  };
+  assert.equal(next(["a", "b", "c", "d"], ["b"]), "c");
+  assert.equal(next(["a", "b", "c", "d"], ["b", "d"]), "c"); // none below: the nearest above
+  // A folder and what was in it, in search results.
+  assert.equal(next(["proj", "proj\\proj.txt", "PROJ\\sub\\proj.md", "proj2"], ["proj"]), "proj2");
+  assert.equal(next(["a", "proj", "proj\\proj.txt"], ["proj"]), "a");
+  assert.equal(next(["proj", "proj\\proj.txt"], ["proj"]), null);
+  assert.equal(next(["a", "b", "c", "d"], ["a", "d"]), "c"); // first and last
+  assert.equal(next(["a", "b"], ["a", "b"]), null);
+  // b was asked for too, but is still there.
+  assert.equal(next(["a", "b", "c"], ["a"]), "b");
+  assert.equal(next(["proj", "proj\\proj.txt", "z"], ["proj\\proj.txt"]), "z");
+  // c went meanwhile; and a row deleted that was not in the list.
+  assert.equal(next(["a", "b", "c", "d"], ["b"], ["a", "d"]), "d");
+  assert.equal(next(["a", "b"], ["x"]), null);
 });

@@ -120,6 +120,12 @@ export function isSameOrInside(p: string, folder: string): boolean {
   return p === folder || p.startsWith(`${folder}\\`);
 }
 
+/** isSameOrInside for many folders at once: whether `p` or a folder above it is one of them. */
+export function isInAny(p: string, folders: Set<string>): boolean {
+  for (let end = p.length; end > 0; end = p.lastIndexOf("\\", end - 1)) if (folders.has(p.slice(0, end))) return true;
+  return false;
+}
+
 /** "C:" from a drive name or path, in the case DriveInfo.letter uses. */
 export function driveKey(p: string): string {
   return p.slice(0, 2).toUpperCase();

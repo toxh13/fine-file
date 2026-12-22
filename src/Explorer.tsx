@@ -45,7 +45,7 @@ import { Dialog, Duplicates } from "./Duplicates";
 import { Hardlinks } from "./Hardlinks";
 import { FileTable, type ChangeCell, type Column, type RiskCell, type ScoreCell, type SortKey } from "./FileTable";
 import { GridView, gridStep } from "./GridView";
-import { findTyped, pageStep, typedKey } from "./listKeys";
+import { findTyped, keysOf, nextStaying, pageStep, typedKey } from "./listKeys";
 import { HELP_TIPS } from "./Help";
 import { MapView } from "./MapView";
 import { PlansInbox, PlanView } from "./PlanView";
@@ -59,6 +59,7 @@ import {
   folderTitle,
   formatDate,
   formatSize,
+  isInAny,
   isSameOrInside,
   normalizePath,
   parentOf,
@@ -2089,13 +2090,6 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     trashLock.busy = true;
     setTrashFailed(null);
     try {
-      // Where the selection and the keyboard focus go once the items are gone: the next row that
-      // stays, else the one before them (so ArrowDown carries on from here, not from the top).
-      const gone = new Set(items.map((i) => i.path));
-      const idx = rows.map((r, i) => (gone.has(r.path) ? i : -1)).filter((i) => i >= 0);
-      const staying = idx.length
-        ? [...rows.slice(idx[idx.length - 1] + 1), ...rows.slice(0, idx[0]).reverse()].filter((r) => !gone.has(r.path))
-        : [];
       const paths = items.map((i) => i.path);
       const r = await (forever ? api.deleteForever(paths) : api.trash(paths));
       if (r.moved.length) {
@@ -2106,23 +2100,29 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       const left = [...r.moved, ...r.missing];
       if (left.length) {
         const moved = new Set(left);
+        // What was in a deleted folder went with it (search results may list both).
+        const keys = new Set(left.map(pathKey));
+        const isGone = (p: string) => moved.has(p) || isInAny(pathKey(p), keys);
         // As the list is now: live changes may have taken the items' rows already (the selection
         // and the focus still name them), and the row meant to be next too.
         const now = listNow.current;
         const there = new Set(now.rows.map((r) => r.path));
-        const next = staying.find((r) => there.has(r.path));
+        // Where the selection and the keyboard focus go (so ArrowDown carries on from here, not
+        // from the top): by the rows as they were when the delete was asked for.
+        const before = rows.map((r) => r.path);
+        const next = before[nextStaying(before, moved, (p) => there.has(p) && !isGone(p))];
         // Nothing chosen is left because it was deleted, not because the user let it go.
         const land =
           now.shown &&
           left.some((p) => now.selected.has(p)) &&
-          !now.rows.some((r) => now.selected.has(r.path) && !moved.has(r.path));
-        if (next && land) setSelected(new Set([next.path]));
-        else setSelected((s) => new Set([...s].filter((p) => !moved.has(p))));
+          !now.rows.some((r) => now.selected.has(r.path) && !isGone(r.path));
+        if (next && land) setSelected(new Set([next]));
+        else setSelected((s) => new Set([...s].filter((p) => !isGone(p))));
         setAiRes((res) => (res?.jev ? jevWithout(res, res.jev, left) : res));
         // Read focus as it is now: the user may have moved on while the delete ran.
         if (next) {
-          setFocusPath((f) => (land || (f !== null && moved.has(f)) ? next.path : f));
-          if (land || (anchor.current !== null && moved.has(anchor.current))) anchor.current = next.path;
+          setFocusPath((f) => (land || (f !== null && isGone(f)) ? next : f));
+          if (land || (anchor.current !== null && isGone(anchor.current))) anchor.current = next;
         }
         onChanged(id, changesOf(left.map(parentOf), left));
       }
@@ -2313,9 +2313,10 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     else openMenu({ x: e.clientX, y: e.clientY });
   };
 
-  // What was typed to go to a name, and when its last key came. Another folder, search or view
-  // starts over.
-  const typed = useRef<{ text: string; at: number } | null>(null);
+  // What was typed to go to a name, whether any of it came as Korean, and when its last key came.
+  // `held`: what that key looks for while it is held down, "" when it found nothing. Another
+  // folder, search or view starts over.
+  const typed = useRef<{ text: string; hangul: boolean; at: number; held: string } | null>(null);
   const shownKey = shownRes?.key;
   useEffect(() => {
     typed.current = null;
@@ -2437,7 +2438,9 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
         const e = rows[focus];
         if (e && selected.has(e.path)) {
           ev.preventDefault();
-          activate(e);
+          // Not a key still held from before (the trash question's Enter): the item selected after
+          // the delete would open.
+          if (!ev.repeat) activate(e);
         }
       } else if (ev.key === "Backspace") {
         goUp();
@@ -2460,14 +2463,23 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       } else if (letter) {
         // A menu open, wherever the focus is: nothing behind it moves.
         if (inSidebar || document.querySelector(".menu")) return;
-        const text = before && ev.timeStamp - before.at < TYPED_MS ? before.text : "";
+        const so = before && ev.timeStamp - before.at < TYPED_MS ? before : null;
         // Space is a letter only within a name, and a focused button's or checkbox's own.
-        if (letter.key === " " && (!text || onButton || t instanceof HTMLInputElement)) return;
+        const onControl = onButton || t instanceof HTMLInputElement;
+        if (letter.key === " " && (!so || onControl)) return;
         ev.preventDefault();
-        typed.current = { text: text + letter.key, at: ev.timeStamp };
-        const i = findTyped(rows.map((r) => r.name), focus, typed.current.text, letter.hangul);
+        // A held key adds no letters: it goes on through the names it found, and is not looked for
+        // again when there were none (the keys would come faster than 100k names are searched).
+        const again = ev.repeat && so !== null;
+        const text = again ? so.text : (so?.text ?? "") + letter.key;
+        const want = again ? so.held : text;
+        const hangul = letter.hangul || (so?.hangul ?? false);
+        const i = findTyped(rows.map((r) => r.name), focus, want, hangul);
+        // One key typed again and again goes by that key alone unless a name begins with all of it.
+        const held = i < 0 ? "" : keysOf(rows[i].name).startsWith(want) ? want : letter.key;
+        typed.current = { text, hangul, at: ev.timeStamp, held };
         if (i < 0) return;
-        if (onButton) t.blur();
+        if (onControl) t.blur();
         select(i, "single");
       } else {
         // Not a key of the list: Shift on the way to "_", 한/영.

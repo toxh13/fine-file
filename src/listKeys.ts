@@ -56,6 +56,15 @@ export function typedKey(ev: { key: string; code: string }): { key: string; hang
   return jamo === undefined ? { key: ev.key.toLowerCase(), hangul: false } : { key: jamo, hangul: true };
 }
 
+/** Whether a name may begin with the key `k`, by its first character: most names are told off by it. */
+function mayBegin(name: string, k: string): boolean {
+  if (k > "\x7f") return true;
+  const code = name.charCodeAt(0);
+  if (code < 0x80) return name[0].toLowerCase() === k;
+  const s = code - 0xac00;
+  return s < 0 || s >= 11172 || FIRST[Math.floor(s / 588)] === k;
+}
+
 /**
  * The name to go to for what was typed, or -1. A name is looked for by its letters, then by the
  * keys its Korean is typed with (the other way round with `hangul`); then, for one key typed again
@@ -71,14 +80,28 @@ export function findTyped(names: string[], focus: number, typed: string, hangul 
   const head = (name: string, want: string) => name.slice(0, want.length * 4);
   const letters = (name: string, want: string) => head(name, want).normalize("NFC").toLowerCase().startsWith(want);
   // Not a name that begins with the letters themselves: that is the other way to match.
-  const keys = (name: string, want: string) => keysOf(head(name, want)).startsWith(want) && !letters(name, want);
+  const keys = (name: string, want: string) => !letters(name, want) && keysOf(head(name, want)).startsWith(want);
   for (const want of repeated && typed !== one ? [typed, one] : [typed]) {
     for (const match of hangul ? [keys, letters] : [letters, keys]) {
       for (let n = 0; n < names.length; n++) {
         const i = (start + n) % names.length;
-        if (match(names[i], want)) return i;
+        if (mayBegin(names[i], one) && match(names[i], want)) return i;
       }
     }
   }
+  return -1;
+}
+
+/**
+ * Where the list goes on after a delete: from the last row deleted down to the first that stays,
+ * else up from it; -1 when none does. `rows` are the paths as listed when it was asked for.
+ * `stays` is asked only as far as needed: it also tells what went with its folder.
+ */
+export function nextStaying(rows: string[], deleted: Set<string>, stays: (path: string) => boolean): number {
+  let last = rows.length - 1;
+  while (last >= 0 && !deleted.has(rows[last])) last--;
+  if (last < 0) return -1;
+  for (let i = last + 1; i < rows.length; i++) if (stays(rows[i])) return i;
+  for (let i = last - 1; i >= 0; i--) if (stays(rows[i])) return i;
   return -1;
 }
