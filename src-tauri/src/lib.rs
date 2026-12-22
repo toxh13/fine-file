@@ -274,6 +274,9 @@ impl AppState {
                 watcher.keep_links_lost();
             }
         }
+        if let Some(old) = watchers.get(&drive) {
+            watcher.take_over(old);
+        }
         let shared = self.put(ix);
         self.volumes.lock().unwrap().insert(drive.clone(), volume);
         // Before `attach`, which tells what the new watcher missed so far (`Live::stale`).

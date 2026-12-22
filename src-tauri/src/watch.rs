@@ -33,7 +33,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Register_Notification, CM_Unregister_Notification, CM_NOTIFY_ACTION, CM_NOTIFY_ACTION_DEVICECUSTOMEVENT,
@@ -107,6 +107,9 @@ const CHUNK: usize = 5000;
 /// need on the way to the disk, without a notification: moments later, or
 /// much later when a lot waits to be written. Each counts from the one before.
 const SETTLE: [Duration; 4] = [Duration::from_secs(2), Duration::from_secs(8), Duration::from_secs(30), Duration::from_secs(120)];
+/// How many of those looks are made before changes are read again: each opens
+/// a file, which a busy disk can take long over.
+const LOOKS: usize = 500;
 
 // A drive marked stale for one of these is synced again by itself (lib.rs `auto_sync`).
 // Not "soon": a drive that keeps missing changes is synced less and less often (sync::AutoSync).
@@ -167,6 +170,8 @@ pub struct Watcher {
     /// the drive stays stale for that whatever else happens, until a full
     /// scan brings a new watcher.
     links: Arc<AtomicBool>,
+    /// Files still to be measured again.
+    settle: Arc<Mutex<Settle>>,
     /// For a watcher started without an index: what `attach` needs.
     held: Option<Held>,
 }
@@ -182,7 +187,7 @@ impl Watcher {
     /// A drive that is not watched, and why.
     pub fn off(detail: &str) -> Watcher {
         let status = Arc::new(Mutex::new(Status { state: "off", detail: Some(detail.into()) }));
-        Watcher { stop: None, status, links: Arc::default(), held: None }
+        Watcher { stop: None, status, links: Arc::default(), settle: Arc::default(), held: None }
     }
 
     pub fn status(&self) -> Status {
@@ -215,8 +220,17 @@ impl Watcher {
     /// too early (`SETTLE`). Before `attach`.
     pub fn measure(&self, packed: Vec<(String, bool)>) {
         if let Some(target) = self.held.as_ref().and_then(|h| h.target.as_ref()) {
-            *target.packed.lock().unwrap_or_else(PoisonError::into_inner) = packed;
+            target.packed.lock().unwrap_or_else(PoisonError::into_inner).extend(packed);
         }
+    }
+
+    /// Has the files measured that `old`, the drive's watcher until now, was
+    /// still to measure. Before `attach`.
+    pub fn take_over(&self, old: &Watcher) {
+        let settle = old.settle.lock().unwrap_or_else(PoisonError::into_inner);
+        let paths = settle.waiting.values().map(|l| (l.path.clone(), false)).collect();
+        drop(settle);
+        self.measure(paths);
     }
 
     /// Gives a watcher started without an index (`start` with None) the
@@ -291,6 +305,7 @@ impl Target {
 pub fn start(drive: &str, shared: Option<Arc<RwLock<Index>>>, sink: Arc<dyn Sink>) -> Watcher {
     let status = Arc::new(Mutex::new(Status { state: "watching", detail: None }));
     let links = Arc::new(AtomicBool::new(false));
+    let settle = Arc::<Mutex<Settle>>::default();
     let held = shared.is_none();
     let root = format!("{drive}\\");
     let (stop, ready) = match (Event::new(), Event::new()) {
@@ -318,6 +333,7 @@ pub fn start(drive: &str, shared: Option<Arc<RwLock<Index>>>, sink: Arc<dyn Sink
         sink: sink.clone(),
         status: status.clone(),
         links: links.clone(),
+        settle: settle.clone(),
         stop: stop.clone(),
     };
     // Back only once the thread's first read is waiting: Windows records a
@@ -333,6 +349,7 @@ pub fn start(drive: &str, shared: Option<Arc<RwLock<Index>>>, sink: Arc<dyn Sink
             stop: Some(stop),
             status,
             links,
+            settle,
             held: held.then(|| Held { drive: drive.to_string(), sink, target: Some(target) }),
         },
         Err(e) => failed(drive, sink, status, links, e, held),
@@ -352,7 +369,7 @@ fn failed(drive: &str, sink: Arc<dyn Sink>, status: Arc<Mutex<Status>>, links: A
     if !held {
         sink.stale(drive, &detail);
     }
-    Watcher { stop: None, status, links, held: held.then(|| Held { drive: drive.to_string(), sink, target: None }) }
+    Watcher { stop: None, status, links, settle: Arc::default(), held: held.then(|| Held { drive: drive.to_string(), sink, target: None }) }
 }
 
 /// The app's data folder (caches, WebView data), lowercase, when it is on
@@ -382,6 +399,8 @@ struct Worker {
     status: Arc<Mutex<Status>>,
     /// `Watcher::links`.
     links: Arc<AtomicBool>,
+    /// `Watcher::settle`.
+    settle: Arc<Mutex<Settle>>,
     stop: Arc<Event>,
     ignore: Option<String>,
     /// The volume at the start; a root that comes back must still be it.
@@ -414,10 +433,9 @@ impl Worker {
         }
         // Ends in a row that were errors, with no read getting through in between.
         let mut fails = 0;
-        let mut settle = Settle::default();
         loop {
             let mut read = false;
-            let end = catch_unwind(AssertUnwindSafe(|| self.watch(&mut root, &mut read, &mut settle))).unwrap_or(End::Broken);
+            let end = catch_unwind(AssertUnwindSafe(|| self.watch(&mut root, &mut read))).unwrap_or(End::Broken);
             // Closing the root lets an eject or a volume lock go ahead.
             drop(root);
             if read {
@@ -462,7 +480,7 @@ impl Worker {
 
     /// Reads changes until stopped, released or broken. Sets `read` once a
     /// read has come through.
-    fn watch(&self, root: &mut Root, read: &mut bool, settle: &mut Settle) -> End {
+    fn watch(&self, root: &mut Root, read: &mut bool) -> End {
         const STOPPED: u32 = WAIT_OBJECT_0;
         const READ: u32 = WAIT_OBJECT_0 + 1;
         const RELEASE: u32 = WAIT_OBJECT_0 + 2;
@@ -484,7 +502,7 @@ impl Worker {
         }
         loop {
             // `due` is set while anything waits in `batch`, which goes before the looks.
-            let wake = due.or(settle.next);
+            let wake = due.or_else(|| self.settle().next);
             let wait = wake.map_or(INFINITE, |d| d.saturating_duration_since(Instant::now()).as_millis() as u32);
             let handles = [self.stop.0, root.io.0, root.pnp.events.release.0, self.target.ready.0];
             // Until an index is attached, its arrival wakes the thread too.
@@ -559,35 +577,40 @@ impl Worker {
             let Some((shared, unit)) = &target else { continue };
             let packed = std::mem::take(&mut *self.target.packed.lock().unwrap_or_else(PoisonError::into_inner));
             for (p, measured) in packed {
-                settle.wait(p, if measured { SETTLE.len() - 1 } else { 0 }, Instant::now());
+                self.settle().wait(p, if measured { SETTLE.len() - 1 } else { 0 }, Instant::now());
             }
             if due.is_some_and(|d| Instant::now() >= d) {
                 let now = next_chunk(&mut batch, &mut modified);
-                settle.renamed(&now);
+                self.settle().renamed(&now);
                 // What did not fit is due straight away.
                 due = (!batch.is_empty()).then(Instant::now);
                 let Some((later, packed)) = self.flush(shared, *unit, now, &mut noted) else { return End::Broken };
                 if requeue(&mut batch, later, &mut noted) {
                     self.mark_stale(LOST);
                 }
-                settle.changed(packed, Instant::now());
+                self.settle().changed(packed, Instant::now());
                 if !batch.is_empty() {
                     due.get_or_insert_with(|| Instant::now() + COALESCE);
                 }
             }
-            let looks = if batch.is_empty() { settle.take(Instant::now()) } else { Vec::new() };
+            let looks = if batch.is_empty() { self.settle().take(Instant::now()) } else { Vec::new() };
             if !looks.is_empty() {
                 let again = looks.iter().map(|(p, _)| Change::Modified(p.clone())).collect();
                 let Some((later, packed)) = self.flush(shared, *unit, again, &mut noted) else { return End::Broken };
                 // Not with `requeue`: `noted` still waits for the renames of the
                 // batch before, which this is not one of.
                 batch = later;
-                settle.looked(looks, packed, Instant::now());
+                noted.looked();
+                self.settle().looked(looks, packed, Instant::now());
                 if !batch.is_empty() {
                     due.get_or_insert_with(|| Instant::now() + COALESCE);
                 }
             }
         }
+    }
+
+    fn settle(&self) -> MutexGuard<'_, Settle> {
+        self.settle.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Applies a batch. Returns changes to look at again with the next batch
@@ -1253,6 +1276,13 @@ impl Noted {
         keys.iter().filter_map(|k| self.notes.remove(k)).map(|n| n.change).collect()
     }
 
+    /// After looks (`Settle`), which come between batches: only what was not
+    /// there may be under a new name that is still to come.
+    fn looked(&mut self) {
+        let batch = self.batch;
+        self.notes.retain(|_, n| n.batch != batch || n.missing);
+    }
+
     /// After a batch. With more waiting (`caught_up` false) the renames may
     /// be in there; else only one that came after the batch was closed but
     /// before its paths were looked for is still to come, in the next batch.
@@ -1336,12 +1366,12 @@ impl Settle {
         }
     }
 
-    /// Those due by now, a chunk at most, each with which look it is.
+    /// Those due by now, LOOKS at most, each with which look it is.
     fn take(&mut self, now: Instant) -> Vec<(String, usize)> {
         if self.next.is_none_or(|n| now < n) {
             return Vec::new();
         }
-        let due: Vec<String> = self.waiting.iter().filter(|(_, l)| l.due <= now).take(CHUNK).map(|(k, _)| k.clone()).collect();
+        let due: Vec<String> = self.waiting.iter().filter(|(_, l)| l.due <= now).take(LOOKS).map(|(k, _)| k.clone()).collect();
         let due = due.iter().filter_map(|k| self.waiting.remove(k)).map(|l| (l.path, l.at)).collect();
         self.next = self.waiting.values().map(|l| l.due).min();
         due
@@ -2822,6 +2852,35 @@ mod tests {
     }
 
     #[test]
+    fn a_new_watcher_measures_what_the_old_one_had_left() {
+        let t = Tree::new("take-over");
+        let old = Watcher::off("");
+        old.settle.lock().unwrap().changed(vec!["C:\\a".into()], Instant::now());
+        let new = start(&t.drive, None, Arc::new(Seen::default()));
+        new.measure(vec![("C:\\b".into(), true)]);
+        new.take_over(&old);
+        let mut ix = t.index();
+        ix.method = "mft".into();
+        new.attach(Arc::new(RwLock::new(ix)));
+        wait_for("both to be waited for", || {
+            let s = new.settle.lock().unwrap();
+            s.waiting.values().map(|l| (l.path.as_str(), l.at)).eq([("C:\\a", 0), ("C:\\b", SETTLE.len() - 1)])
+        });
+    }
+
+    #[test]
+    fn looks_leave_only_notes_of_what_was_missing() {
+        let note = |n: &mut Noted, p: &str, missing| n.note(Change::Modified(p.into()), missing);
+        let mut n = Noted::default();
+        note(&mut n, "C:\\batch", true);
+        n.age(true);
+        note(&mut n, "C:\\there", false);
+        note(&mut n, "C:\\gone", true);
+        n.looked();
+        assert!(n.notes.keys().eq(["c:\\batch", "c:\\gone"]));
+    }
+
+    #[test]
     fn each_look_at_a_packed_file_comes_once() {
         let t0 = Instant::now();
         let at = |secs| t0 + Duration::from_secs(secs);
@@ -2846,9 +2905,9 @@ mod tests {
         // No longer there, or no longer packed.
         s.looked(one(0), Vec::new(), at(11));
         assert!(s.next.is_none());
-        // More than a chunk: the rest is due straight away.
-        s.changed((0..CHUNK + 1).map(|i| i.to_string()).collect(), t0);
-        assert_eq!((s.take(at(2)).len(), s.next, s.take(at(2)).len(), s.next), (CHUNK, Some(at(2)), 1, None));
+        // More than are looked at in one go: the rest is due straight away.
+        s.changed((0..LOOKS + 1).map(|i| i.to_string()).collect(), t0);
+        assert_eq!((s.take(at(2)).len(), s.next, s.take(at(2)).len(), s.next), (LOOKS, Some(at(2)), 1, None));
         // A new name for it, or for a folder above it, and names that only begin alike.
         s.changed(["C:\\Dir\\sub\\a", "C:\\dir2\\b", "C:\\c"].map(String::from).to_vec(), t0);
         s.renamed(&[to("C:\\dir", "C:\\New"), to("C:\\c", "C:\\new\\C"), to("C:\\new", "C:\\n")]);
@@ -2990,6 +3049,7 @@ mod tests {
             sink: seen,
             status: Arc::new(Mutex::new(Status { state: "watching", detail: None })),
             links: Arc::default(),
+            settle: Arc::default(),
             stop: Arc::new(Event::new().unwrap()),
             ignore: None,
             volume: None,
