@@ -30,7 +30,8 @@
 //!      kind and period asked for, never in what Windows, programs (their
 //!      `AppData` and `ProgramData` too), caches or development tools keep;
 //!      when few match, the newest files of that kind and period in the
-//!      user's own places fill up. At most FILE_CAP.
+//!      user's own places fill up. At most FILE_CAP (`cap`: fewer for a
+//!      local model).
 //!
 //! Only metadata is sent: the words searched for, and for each candidate
 //! its path, name, kind, size and date (programs: name, folder, publisher),
@@ -358,7 +359,7 @@ fn find(query: &str, under: Option<&str>, env: &Env) -> Result<JevFound, String>
         if terms.is_empty() && route.kind.is_none() && route.when.is_none() {
             return Err(VAGUE.into());
         }
-        let (cands, n) = file_candidates(&env.indexes, &terms, &route, under, &env.today);
+        let (cands, n) = file_candidates(&env.indexes, &terms, &route, under, &env.today, cap(env.engine, route.target));
         (cands, n, 0, terms)
     };
     // Both lists come best first (the biggest programs; the files with the most words).
@@ -947,9 +948,10 @@ fn own(path: &str, name: &str, is_dir: bool) -> bool {
 
 /// The files and folders to ask about: by name (best score, then newest)
 /// and, with fewer than FILL_BELOW of those and a kind or a period, the
-/// newest files of that kind and period after them; at most FILE_CAP. And
-/// how many were found before the cap.
-fn file_candidates(indexes: &[Shared], terms: &[String], route: &Route, under: Option<&str>, today: &Today) -> (Vec<Cand>, usize) {
+/// newest files of that kind and period after them; at most `most` (the
+/// engine's cap). And how many were found before the cap; those that only
+/// fill up never go past it.
+fn file_candidates(indexes: &[Shared], terms: &[String], route: &Route, under: Option<&str>, today: &Today, most: usize) -> (Vec<Cand>, usize) {
     let kind_test = route.kind.map(|k| move |name: &str, size: u64| classify::file_kind(name, size) == Some(k));
     let kind = kind_test.as_ref().map(|f| f as &IsKind);
     let period = route.when.map(|w| today.range(w));
@@ -965,7 +967,7 @@ fn file_candidates(indexes: &[Shared], terms: &[String], route: &Route, under: O
             continue;
         }
         let w = Wanted { terms, kind, period, under: root.flatten(), keep: &shown };
-        let (n, hits) = ix.gather(&w, FILE_CAP);
+        let (n, hits) = ix.gather(&w, most);
         total += n;
         for g in hits {
             nodes.insert(g.node);
@@ -975,10 +977,10 @@ fn file_candidates(indexes: &[Shared], terms: &[String], route: &Route, under: O
     }
     let newest_first = |a: &(u32, EntryInfo), b: &(u32, EntryInfo)| b.0.cmp(&a.0).then(b.1.modified.cmp(&a.1.modified)).then_with(|| a.1.path.cmp(&b.1.path));
     found.sort_by(newest_first);
-    found.truncate(FILE_CAP);
+    found.truncate(most);
     let mut candidates = total;
     if total < FILL_BELOW && (kind.is_some() || period.is_some()) {
-        let room = FILE_CAP - found.len();
+        let room = most - found.len();
         let mut fill = Vec::new();
         for (shared, skip) in indexes.iter().zip(&taken) {
             let ix = shared.read().unwrap_or_else(PoisonError::into_inner);
@@ -1650,42 +1652,42 @@ mod tests {
         // Documents of last year by name first (both words, then one; newest
         // first), then the newest other documents of last year in the user's own places.
         let route = Route { target: "file", kind: Some("document"), when: Some("last_year") };
-        let (cands, n) = file_candidates(&indexes, &terms, &route, None, &t);
+        let (cands, n) = file_candidates(&indexes, &terms, &route, None, &t, FILE_CAP);
         assert_eq!(names(&cands), ["전세 계약서 2025.pdf", "임대차계약서(서명본).pdf", "scan.pdf", "가계부.xlsx", "jeonse_contract_signed.pdf"]);
         assert_eq!(n, 5);
 
         // Any kind: folders too, and other years; never what Windows,
         // programs, caches or tools keep.
         let route = Route { target: "file", kind: None, when: None };
-        let (cands, n) = file_candidates(&indexes, &terms, &route, None, &t);
+        let (cands, n) = file_candidates(&indexes, &terms, &route, None, &t, FILE_CAP);
         assert_eq!(names(&cands), ["전세 계약서 2025.pdf", "전세 계약서 초안.hwp", "계약서 사진.jpg", "임대차계약서(서명본).pdf", "전세", "scan.pdf"]);
         assert_eq!(n, 6);
 
         // Only one folder.
-        let (cands, _) = file_candidates(&indexes, &terms, &route, Some(r"C:\Users\me\Documents\전세"), &t);
+        let (cands, _) = file_candidates(&indexes, &terms, &route, Some(r"C:\Users\me\Documents\전세"), &t, FILE_CAP);
         assert_eq!(names(&cands), ["전세", "scan.pdf"]);
 
         // A kind with no words: the newest of that kind in the user's own places
         // (a game's manual matches by name only).
         let route = Route { target: "file", kind: Some("document"), when: None };
-        let (cands, n) = file_candidates(&indexes, &[], &route, None, &t);
+        let (cands, n) = file_candidates(&indexes, &[], &route, None, &t, FILE_CAP);
         assert_eq!(names(&cands)[..2], ["가계부.xlsx", "jeonse_contract_signed.pdf"]);
         assert_eq!((cands.len(), n), (6, 6));
-        let (cands, _) = file_candidates(&indexes, &["manual".into()], &route, None, &t);
+        let (cands, _) = file_candidates(&indexes, &["manual".into()], &route, None, &t, FILE_CAP);
         assert_eq!(names(&cands)[0], "manual.pdf");
 
         // Words that match only app data: nothing by name, nothing to fill up with.
         let route = Route { target: "file", kind: None, when: None };
-        let (cands, n) = file_candidates(&indexes, &["서식".into(), "안내".into(), "보고".into()], &route, None, &t);
+        let (cands, n) = file_candidates(&indexes, &["서식".into(), "안내".into(), "보고".into()], &route, None, &t, FILE_CAP);
         assert_eq!((cands.len(), n), (0, 0));
         let route = Route { target: "file", kind: None, when: Some("last_year") };
-        let (cands, _) = file_candidates(&indexes, &[], &route, None, &t);
+        let (cands, _) = file_candidates(&indexes, &[], &route, None, &t, FILE_CAP);
         assert!(names(&cands).iter().all(|n| !n.contains("서식") && !n.contains("안내") && n != "보고.txt"), "{:?}", names(&cands));
         assert_eq!(names(&cands)[0], "가계부.xlsx");
 
         // A video: a small `.ts` is code, wherever it is.
         let route = Route { target: "file", kind: Some("video"), when: Some("last_year") };
-        let (cands, _) = file_candidates(&indexes, &[], &route, None, &t);
+        let (cands, _) = file_candidates(&indexes, &[], &route, None, &t, FILE_CAP);
         assert_eq!(names(&cands), ["녹화.ts"]);
     }
 
@@ -1892,6 +1894,24 @@ mod tests {
         let env = Env { ask: &ask, cache: &Mutex::new(Cache::default()), ..env };
         assert!(find("보고서", None, &env).is_err());
         assert_eq!(off.calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// Files that only fill up are as many as the engine asks about: "후보가
+    /// 많아 100개만 확인했어요, 낱말을 더 넣어 보세요" is for words that match too many.
+    #[test]
+    fn filling_up_is_not_too_many_candidates() {
+        let progress = |_, _| {};
+        for engine in [judge::LOCAL, judge::JEV] {
+            let mock = Mock::new(route_reply("file", "document", "any"), |_| Some(0.9));
+            let ask = |b: &Value| mock.ask(b);
+            let cache = Mutex::new(Cache::default());
+            let mut files = vec![(r"C:\Users\me\Documents\전세 계약서.pdf".to_string(), 1000, at(2024, 1, 1))];
+            files.extend((0..300).map(|i| (format!(r"C:\Users\me\Documents\보고서 {i:03}.pdf"), 1000, at(2025, 1, 1) + i)));
+            let index = drive(&files.iter().map(|(p, s, m)| (p.as_str(), *s, *m)).collect::<Vec<_>>());
+            let env = Env { engine, model: "m", progress: &progress, ..env_of(vec![index], &no_programs, &no_files, &ask, &cache) };
+            let found = find("전세 계약서", None, &env).unwrap();
+            assert_eq!((found.candidates, found.asked), (found.cap, found.cap), "{engine}");
+        }
     }
 
     #[test]
