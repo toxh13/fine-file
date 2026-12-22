@@ -45,7 +45,7 @@ use std::os::windows::io::AsRawHandle;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_NO_MORE_FILES, GENERIC_READ, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -421,15 +421,25 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether a session is over: its time is up, or its helper is gone
+/// (`running`). None is a helper busy with a request (a full scan can take
+/// longer than the time that was left): it is in use, and taken to be running.
+fn is_over(expires: Instant, now: Instant, running: Option<bool>) -> bool {
+    running.is_some_and(|running| now >= expires || !running)
+}
+
 /// The running session, or None. An expired one, or one whose helper is
 /// gone, is ended here.
 fn current() -> Option<Arc<Session>> {
     let mut slot = lock(&SESSION);
     let s = slot.clone()?;
-    let expired = Instant::now() >= *lock(&s.expires);
-    // A helper busy with a request is taken to be running.
-    let gone = s.helper.try_lock().is_ok_and(|h| !h.running());
-    if !(expired || gone) {
+    let running = match s.helper.try_lock() {
+        Ok(h) => Some(h.running()),
+        Err(TryLockError::Poisoned(h)) => Some(h.into_inner().running()),
+        Err(TryLockError::WouldBlock) => None,
+    };
+    let expires = *lock(&s.expires);
+    if !is_over(expires, Instant::now(), running) {
         return Some(s);
     }
     *slot = None;
@@ -1062,6 +1072,17 @@ mod tests {
             }
             other => panic!("expected a file reply, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_session_at_work_is_not_over() {
+        let now = Instant::now();
+        let (past, ahead) = (now - Duration::from_secs(1), now + Duration::from_secs(1));
+        assert!(is_over(past, now, Some(true)), "idle for its whole time");
+        assert!(!is_over(ahead, now, Some(true)));
+        assert!(is_over(ahead, now, Some(false)), "the helper is gone");
+        // In a long scan, which began in time and gives the session its time anew when done.
+        assert!(!is_over(past, now, None) && !is_over(ahead, now, None));
     }
 
     #[test]
