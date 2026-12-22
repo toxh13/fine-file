@@ -2479,8 +2479,16 @@ fn make_plan(s: &AiSettings, kind: &str, root: &str, shared: Option<crate::Share
     let req = request_for(kind, &summary)?;
     previewed(s, &req)?;
     let answer = parse_json_reply(&ask(s, &req)?)?;
+    let plan = plan_from(s, kind, root, &answer, shared.as_ref())?;
+    plans::store::save(&plan).map_err(|e| format!("계획을 저장하지 못했어요: {e}"))?;
+    // The store checks it once more and may mark steps; the UI gets the plan as stored.
+    Ok(plans::store::load(&plan.id).unwrap_or(plan))
+}
+
+/// A model's answer as a plan for `root`, its steps checked.
+pub(crate) fn plan_from(s: &AiSettings, kind: &str, root: &str, answer: &Value, shared: Option<&crate::Shared>) -> Result<Plan, String> {
     let raw = answer["steps"].as_array().ok_or(NOT_A_PLAN)?;
-    let size = |p: &str| size_of(shared.as_ref(), p);
+    let size = |p: &str| size_of(shared, p);
     let rules = Rules { root, allowed: &["mkdir", "move", "rename"], guard: &step_guard, size: &size };
     let checked = check_steps(&rules, raw);
     if checked.steps.is_empty() {
@@ -2491,21 +2499,19 @@ fn make_plan(s: &AiSettings, kind: &str, root: &str, shared: Option<crate::Share
     }
     let default_title = if kind == "rename" { "이름 정리" } else { "폴더 구조 정리" };
     let title = answer["title"].as_str().map(|t| clean_text(t, 60)).filter(|t| !t.is_empty()).unwrap_or_else(|| default_title.into());
-    let plan = Plan {
+    Ok(Plan {
         id: new_plan_id(),
         kind: kind.into(),
         title,
         summary: plan_summary(answer["summary"].as_str().unwrap_or(""), &checked),
         source: s.provider.clone(),
         via: if s.provider == "compat" { providers::compat_endpoint(&s.compat_url).map(|e| e.host).unwrap_or_default() } else { String::new() },
-        root: root.into(),
+        // By its long names, as the steps are (check_steps): the store would find them outside a short one.
+        root: win::try_long_path(root).unwrap_or_else(|| root.into()),
         created_at: now_filetime(),
         steps: checked.steps,
         state: "draft".into(),
-    };
-    plans::store::save(&plan).map_err(|e| format!("계획을 저장하지 못했어요: {e}"))?;
-    // The store checks it once more and may mark steps; the UI gets the plan as stored.
-    Ok(plans::store::load(&plan.id).unwrap_or(plan))
+    })
 }
 
 // ---- jev ----------------------------------------------------------------------------------------

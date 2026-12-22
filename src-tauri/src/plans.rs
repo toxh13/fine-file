@@ -4092,6 +4092,29 @@ mod tests {
         }
     }
 
+    /// A folder opened by its short name (typed so in the address bar): the
+    /// steps are by its long names, and so is the plan's folder.
+    #[test]
+    fn an_ai_plan_for_a_folder_opened_by_its_short_name_can_run() {
+        let t = Temp::new("short-root");
+        let dir = t.path("Long Folder Name For Test");
+        fs::create_dir(&dir).unwrap();
+        t.file(r"Long Folder Name For Test\a.txt", b"a");
+        let wide: Vec<u16> = Path::new(&dir).as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut buf = vec![0u16; 1024];
+        let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let short = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+        // Only where the volume makes short names.
+        if n == 0 || n >= buf.len() || key(name_of(&short)) == key("Long Folder Name For Test") {
+            return;
+        }
+        let answer = serde_json::json!({ "title": "정리", "summary": "", "steps": [{ "action": "rename", "from": "a.txt", "to": "b.txt", "reason": "r", "risk": "safe" }] });
+        let s = crate::ai::AiSettings { provider: "claude".into(), ..Default::default() };
+        let plan = crate::ai::plan_from(&s, "rename", &short, &answer, None).unwrap();
+        let stored = t.store().save(&plan).unwrap();
+        assert_eq!((stored.steps[0].state.as_str(), stored.steps[0].error.as_deref()), ("pending", None), "{} in {}", stored.steps[0].from, stored.root);
+    }
+
     /// Whether the Recycle Bin lists an item that was just sent there. On some accounts (a CI
     /// service account) the shell recycles but cannot list or restore what it holds.
     fn bin_lists(original: &str) -> bool {
