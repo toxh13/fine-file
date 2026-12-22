@@ -282,8 +282,16 @@ enum Inverse {
     /// never over anything.
     MoveBack { from: String, to: String },
     /// `path` (where it really was: `real`) went to the Recycle Bin between
-    /// these times (Unix seconds): that item comes back.
-    Restore { path: String, real: String, deleted_from: i64, deleted_to: i64 },
+    /// these times (Unix seconds): that item comes back. `is_dir`: whether it
+    /// was a folder, None in a plan file from before that was written down.
+    Restore {
+        path: String,
+        real: String,
+        deleted_from: i64,
+        deleted_to: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        is_dir: Option<bool>,
+    },
     /// These files were compressed: they are decompressed.
     Decompress { files: Vec<Packed> },
     /// The relocation `id` (ops) moved `original` to `target`: it is undone.
@@ -1769,6 +1777,7 @@ fn recycle(events: &dyn Events, path: &str) -> Result<Ran, String> {
     let p = Path::new(path);
     let size = events.indexed_size(path).or_else(|| measure(p));
     let real = recycle_refusal(path, size)?;
+    let is_dir = meta_of(path).ok().map(|m| m.is_dir());
     let deleted_from = unix_now();
     // What the probe finds leads; the shell's own words stay with it.
     trash::delete(p).map_err(|e| match why_not_recycled(p) {
@@ -1779,7 +1788,7 @@ fn recycle(events: &dyn Events, path: &str) -> Result<Ran, String> {
     if exists(p) {
         return Err(why_not_recycled(p).unwrap_or_else(|| NOT_RECYCLED.into()));
     }
-    Ok(Ran::Done(Inverse::Restore { path: path.into(), real, deleted_from, deleted_to }, None))
+    Ok(Ran::Done(Inverse::Restore { path: path.into(), real, deleted_from, deleted_to, is_dir }, None))
 }
 
 /// Entries `why_not_recycled` looks at, at most: a huge folder is not read
@@ -2047,9 +2056,9 @@ fn check_undo(ctx: &Ctx, root: &str, action: &str, undo: &Inverse) -> Result<(),
             undo_place(ctx, &root, action, to, dir, false)?;
             undo_place(ctx, &root, action, from, dir, true)
         }
-        Inverse::Restore { path, real, .. } => {
-            // In the bin nothing tells a folder from a file: it must pass as either.
-            for dir in [false, true] {
+        Inverse::Restore { path, real, is_dir, .. } => {
+            // As what it was: a cache folder is a cache by its name, a dump file by its extension.
+            let holds = |dir: bool| -> Result<(), String> {
                 undo_place(ctx, &root, action, path, dir, true)?;
                 // Where it really was may be outside the plan's folder (a junction above it): only what must stay counts there.
                 if let Some(real) = norm(real) {
@@ -2058,8 +2067,13 @@ fn check_undo(ctx: &Ctx, root: &str, action: &str, undo: &Inverse) -> Result<(),
                         return Err(PROTECTED.into());
                     }
                 }
+                Ok(())
+            };
+            match is_dir {
+                Some(dir) => holds(*dir),
+                // Not written down (an older plan file): the step ran as one of the two.
+                None => holds(true).or_else(|_| holds(false)),
             }
-            Ok(())
         }
         Inverse::Decompress { files } => files.iter().try_for_each(|f| undo_place(ctx, &root, action, &f.path, false, false)),
         Inverse::Unrelocate { original, .. } => undo_place(ctx, &root, action, original, true, false),
@@ -2124,7 +2138,7 @@ fn undo_one(undo: &mut Inverse, events: &dyn Events, bin: &mut Option<Vec<trash:
                 None => Ok(()),
             }
         }
-        Inverse::Restore { path, real, deleted_from, deleted_to } => {
+        Inverse::Restore { path, real, deleted_from, deleted_to, .. } => {
             let (path, real, from, to) = (path.clone(), real.clone(), *deleted_from, *deleted_to);
             restore(&path, &real, from, to, bin).map_err(|(why, instead)| {
                 // Out of the bin, but not under its old name yet: moved there next time.
@@ -3538,6 +3552,57 @@ mod tests {
         let undone = store.load("p-bin").unwrap();
         assert_eq!(undone.plan.state, "undone", "{:?}", undone.plan.steps);
         assert_eq!(fs::read(&victim).unwrap(), b"keep me safe");
+    }
+
+    #[test]
+    fn what_a_program_makes_again_comes_back_from_the_bin_too() {
+        // A cache folder is a cache by its own name, a dump by its extension: each only as what it was.
+        let ctx = Ctx { guards: ops::Guards::now(), known: Default::default() };
+        for (path, is_dir) in [
+            (r"C:\Users\ff-nobody\AppData\Local\App\Cache", true),
+            (r"C:\Users\ff-nobody\AppData\Local\CrashDumps", true),
+            (r"C:\Users\ff-nobody\AppData\Local\App\x.dmp", false),
+        ] {
+            assert_eq!(kind_refusal("trash", path, is_dir), None, "{path}: the step runs");
+            // As plan files had it before what went was written down.
+            let old = serde_json::json!({ "kind": "restore", "path": path, "real": path, "deleted_from": 0, "deleted_to": 0 });
+            let undo: Inverse = serde_json::from_value(old).unwrap();
+            assert_eq!(check_undo(&ctx, r"C:\Users\ff-nobody", "trash", &undo), Ok(()), "{path}");
+        }
+        // What no step may touch as either stays refused.
+        for path in [r"C:\Users\ff-nobody\AppData\Local\App\data", r"C:\Program Files\App\Cache", r"C:\Windows\System32"] {
+            let undo = serde_json::json!({ "kind": "restore", "path": path, "real": path, "deleted_from": 0, "deleted_to": 0 });
+            assert!(check_undo(&ctx, r"C:\", "trash", &serde_json::from_value(undo).unwrap()).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_cache_folder_and_a_dump_go_to_the_bin_and_come_back() {
+        let _turn = one_at_a_time();
+        let t = Temp::new("bin-cache");
+        if !win::has_recycle_bin(&t.root()) || win::recycle_policy(&t.root()).nuke {
+            return;
+        }
+        let store = t.store();
+        let app = format!(r"AppData\Local\app-{:08x}", win::random_u64() as u32);
+        fs::create_dir_all(t.path(&format!(r"{app}\Cache"))).unwrap();
+        let data = t.file(&format!(r"{app}\Cache\data_1"), b"cached");
+        let dump = t.file(&format!(r"{app}\x.dmp"), b"dump");
+        let steps = vec![step(1, "trash", &t.path(&format!(r"{app}\Cache")), None), step(2, "trash", &dump, None)];
+        store.write(&PlanFile::new(plan("p-cache", &t.root(), "rules", steps))).unwrap();
+        run(&store, "p-cache", Work::Execute);
+        let done = store.load("p-cache").unwrap();
+        assert_eq!(done.plan.state, "done", "{:?}", done.plan.steps);
+        let kinds: Vec<_> = done.journal.iter().map(|d| if let Inverse::Restore { is_dir, .. } = &d.undo { *is_dir } else { None }).collect();
+        assert_eq!(kinds, [Some(true), Some(false)]);
+        if !bin_lists(&dump) {
+            eprintln!("this account's Recycle Bin cannot be read back (a service account on CI); skipped");
+            return;
+        }
+        run(&store, "p-cache", Work::Undo);
+        let undone = store.load("p-cache").unwrap();
+        assert_eq!(undone.plan.state, "undone", "{:?}", undone.plan.steps);
+        assert_eq!((fs::read(&data).unwrap(), fs::read(&dump).unwrap()), (b"cached".to_vec(), b"dump".to_vec()));
     }
 
     /// Runs one trash step on `item` (with a usable Recycle Bin) and gives the
