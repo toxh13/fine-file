@@ -9,13 +9,6 @@
   padding-left: 4px;
 }
 
-/* At the least window width the address gives way, so "이 폴더만" stays inside the window. */
-@media (max-width: 860px) {
-  .address {
-    min-width: 110px;
-  }
-}
-
 .search-mode {
   flex: none;
   display: inline-flex;
