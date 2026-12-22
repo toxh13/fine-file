@@ -655,8 +655,8 @@ struct Stop;
 struct Removal {
     path: PathBuf,
     kind: Kind,
-    /// A file's size and modified time right after it was copied; it is
-    /// kept if either has changed since.
+    /// A file's size and modified time, the same before and after it was
+    /// copied; it is kept if either has changed since.
     stamp: (u64, u64),
     /// Which entry it was when it was copied (as opened in its folder,
     /// `Within`, else `key_at`), where that can be told: one found at its
@@ -964,6 +964,12 @@ impl Run {
     fn put_file(&mut self, src: &Path, meta: &Metadata, target: &Path, entry: Option<&File>) -> Result<Option<bool>, Stop> {
         // Which file it is, where that can be told from its folder: what is copied must be that very file.
         let expect = entry.and_then(dups::facts).and_then(|f| f.key);
+        // Its size and modified time, for a move. Opened, not listed: a listing's can lag behind for a file still being written.
+        let look = || match entry {
+            Some(e) => dups::facts(e).map(|f| (f.size, f.modified as u64)),
+            None => std::fs::symlink_metadata(win::verbatim(src)).ok().map(|m| (m.len(), m.last_write_time())),
+        };
+        let before = if self.is_move { look() } else { None };
         match self.copy_file(src, meta, target, expect) {
             Copied::Done => {}
             Copied::Taken => return Ok(None),
@@ -978,12 +984,12 @@ impl Run {
             return Ok(Some(false));
         }
         if self.is_move {
-            // Opened, not listed: a listing's size can lag behind for a file still being written.
-            let now = match entry {
-                Some(e) => dups::facts(e).map(|f| (f.size, f.modified as u64)),
-                None => std::fs::symlink_metadata(win::verbatim(src)).ok().map(|m| (m.len(), m.last_write_time())),
-            };
-            match (now, std::fs::symlink_metadata(win::verbatim(target))) {
+            match (look(), std::fs::symlink_metadata(win::verbatim(target))) {
+                // Written to while it was copied: the copy may have some of it as it was before.
+                (Some(now), Ok(copy)) if now.0 == copy.len() && before != Some(now) => {
+                    self.error(src, SOURCE_CHANGED);
+                    return Ok(Some(false));
+                }
                 (Some(now), Ok(copy)) if now.0 == copy.len() => self.to_remove.push(Removal {
                     path: src.to_path_buf(),
                     kind: Kind::File,
@@ -2518,6 +2524,40 @@ mod tests {
             fs::remove_dir(dst.join("c").join("link")).unwrap();
         } else {
             eprintln!("mklink /J failed; the junction part was skipped");
+        }
+    }
+
+    #[test]
+    fn a_move_across_volumes_keeps_a_source_written_to_meanwhile() {
+        // A program that had the file open already writes to its start once that is copied: the
+        // size stays, and the copy lacks what was written. It closes the file, or holds it on.
+        for (name, closes) in [("written-closed", true), ("written-held", false)] {
+            for inner in [false, true] {
+                let t = Temp::new(name);
+                let (src, dst) = (t.dir("src"), t.dir("dst"));
+                let (source, file) = if inner { (src.join("f"), src.join("f").join("big.bin")) } else { (src.join("big.bin"), src.join("big.bin")) };
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(&file, vec![0u8; 32 << 20]).unwrap();
+                let writer = Arc::new(Mutex::new(Some(fs::File::options().write(true).open(&file).unwrap())));
+                let (held, wrote) = (writer.clone(), Arc::new(AtomicBool::new(false)));
+                let done = wrote.clone();
+                let hook = move |job: &JobInfo| {
+                    if job.done_bytes > 16 << 20 && job.done_bytes < 32 << 20 && !done.swap(true, Ordering::SeqCst) {
+                        let mut writer = held.lock().unwrap();
+                        writer.as_mut().unwrap().write_all(b"new").unwrap();
+                        if closes {
+                            *writer = None;
+                        }
+                    }
+                };
+                let sink = Sink { on_progress: Some(Arc::new(hook)), ..Sink::default() };
+                let job = wait(start("move", vec![shown(&source)], shown(&dst), sink, ACROSS).unwrap());
+                drop(writer.lock().unwrap().take());
+                assert!(wrote.load(Ordering::SeqCst), "written to halfway");
+                assert!(file.exists(), "{name}: the source with what was written is gone: {:?}", job.errors);
+                assert_eq!(&fs::read(&file).unwrap()[..3], b"new");
+                assert_eq!(job.errors, [(shown(&file), SOURCE_CHANGED.to_string())], "{name}");
+            }
         }
     }
 
