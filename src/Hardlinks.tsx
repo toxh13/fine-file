@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { links, opEvents, ops, UNLINK_MAX, UNLINK_SPARE, type DriveInfo, type HardlinkGroup, type HardlinkScan, type JobInfo, type LinkRecord } from "./api";
 import { Dialog } from "./Duplicates";
-import { driveKey, formatDate, formatSize, normalizePath, pathKey, shown } from "./format";
+import { driveKey, formatDate, formatSize, pathKey, shown, typedPath } from "./format";
 import "./components.css";
 import "./v04.css";
 import "./v07.css";
@@ -318,7 +318,7 @@ export function Hardlinks({
 
   const ledgerLinked = ledger?.filter((r) => r.still_linked).length ?? 0;
   const busy = unlinking;
-  const target = normalizePath(root);
+  const target = typedPath(root, scope);
 
   const frac = !unlinkJob
     ? null

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { opEvents, v04, type DriveInfo, type Entry, type JobInfo, type Relocation } from "./api";
 import { Dialog } from "./Duplicates";
-import { driveKey, formatDate, formatSize, normalizePath, shown } from "./format";
+import { driveKey, formatDate, formatSize, shown, typedPath } from "./format";
 import "./v04.css";
 
 const FOLDER_NAME = "fine-file 옮긴 폴더";
@@ -45,7 +45,7 @@ export function RelocateDialog({
   const [error, setError] = useState<string | null>(null);
   const group = useId();
 
-  const dest = normalizePath(folder);
+  const dest = typedPath(folder);
   const destDrive = /^[A-Za-z]:\\/.test(dest) ? driveKey(dest) : null;
   const target = choices.find((d) => driveKey(d.letter) === destDrive) ?? null;
 
@@ -61,7 +61,7 @@ export function RelocateDialog({
   const pickDrive = (d: DriveInfo) => {
     setLetter(d.letter);
     setFolder((f) => {
-      const cur = normalizePath(f);
+      const cur = typedPath(f);
       // The suggested folder follows the drive; one the user wrote keeps its own path there.
       if (!cur || (letter && cur === defaultFolder(letter))) return defaultFolder(d.letter);
       return /^[A-Za-z]:\\/.test(cur) ? `${driveKey(d.letter)}${cur.slice(2)}` : defaultFolder(d.letter);
@@ -70,7 +70,7 @@ export function RelocateDialog({
 
   const typeFolder = (v: string) => {
     setFolder(v);
-    const p = normalizePath(v);
+    const p = typedPath(v);
     const d = /^[A-Za-z]:\\/.test(p) ? choices.find((c) => driveKey(c.letter) === driveKey(p)) : undefined;
     if (d) setLetter(d.letter);
   };

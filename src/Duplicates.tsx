@@ -17,7 +17,7 @@ import {
   type DupReport,
   type JobInfo,
 } from "./api";
-import { driveKey, formatDate, formatSize, normalizePath, shown } from "./format";
+import { driveKey, formatDate, formatSize, shown, typedPath } from "./format";
 import "./components.css";
 import "./v04.css";
 import "./v0103.css";
@@ -649,7 +649,7 @@ export function Duplicates({
   }, []);
 
   const start = async () => {
-    const target = normalizePath(root);
+    const target = typedPath(root, scope);
     if (!target || running || linking || trashing) return;
     setError(null);
     setNotice(null);
@@ -1157,7 +1157,7 @@ export function Duplicates({
                 ? "휴지통으로 옮기는 동안에는 찾지 않아요"
                 : undefined
           }
-          disabled={running ? cancelling || job.current === null : !normalizePath(root) || linking || trashing}
+          disabled={running ? cancelling || job.current === null : !root.trim() || linking || trashing}
           onClick={running ? cancel : undefined}
         >
           {running ? (cancelling ? "취소하는 중…" : "취소") : report || progress ? "다시 찾기" : "찾기"}

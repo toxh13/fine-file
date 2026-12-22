@@ -72,15 +72,26 @@ export function parentOf(path: string): string | null {
   return trimmed.slice(0, i);
 }
 
-/** Cleans a typed path. Returns "" for an empty one, so callers can ignore it. */
+/**
+ * A path in its usual form. Returns "" for an empty one, so callers can ignore it. Spaces at its
+ * end stay: they are part of the name (WSL and git can make `foo `, which is not `foo`).
+ */
 export function normalizePath(p: string): string {
-  let s = p.trim().replace(/\//g, "\\");
+  let s = p.replace(/\//g, "\\");
   // Collapse doubled separators (C:\\x, C://x), keeping the leading \\ of a UNC path.
   s = (s.startsWith("\\\\") ? "\\" : "") + s.replace(/\\{2,}/g, "\\");
   s = s.replace(/^[a-z]:/, (d) => d.toUpperCase());
   // A bare drive is its root: "C:" alone means the current directory on C:.
   if (/^[A-Z]:\\?$/.test(s)) return `${s.slice(0, 2)}\\`;
   return s.replace(/\\+$/, "");
+}
+
+/**
+ * The path in a box typed into: spaces around it are slips and go. `given` is the path the box
+ * was opened with; left as it was, it means that very folder, spaces and all.
+ */
+export function typedPath(text: string, given = ""): string {
+  return normalizePath(text === given ? text : text.trim());
 }
 
 /** A path in one comparable form: cleaned, lower case, no trailing separator ("C:\" is "c:"). */

@@ -64,6 +64,7 @@ import {
   pathKey,
   shown,
   sortItems,
+  typedPath,
   typeLabel,
   type NameOrder,
   type SortBy,
@@ -2949,7 +2950,8 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
               setEditingAddress(false);
               // An empty address goes nowhere; the current folder comes back.
               setAddress(path);
-              if (normalizePath(address)) navigate(address);
+              const to = typedPath(address, path);
+              if (to) navigate(to);
             }}
           >
             {editingAddress ? (
