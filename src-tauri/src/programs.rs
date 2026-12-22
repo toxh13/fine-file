@@ -180,9 +180,7 @@ fn installed(indexes: &Indexes, evidence: &Evidence, store_kept: Duration) -> Ve
     let places = Places::now();
     let mut found = registry_programs(&places, false);
     found.extend(store_apps(store_kept).unwrap_or_default().into_iter().map(|a| store_found(a, &places)));
-    for f in &mut found {
-        measure(f, indexes, evidence);
-    }
+    measure_all(&mut found, indexes, evidence);
     found
 }
 
@@ -1499,9 +1497,58 @@ impl Indexes {
     }
 }
 
-/// Fills in a program's size (from the index, else its own estimate) and
-/// its last use, with what tells it.
-fn measure(f: &mut Found, indexes: &Indexes, ev: &Evidence) {
+/// Fills in the programs' sizes and last uses.
+fn measure_all(found: &mut [Found], indexes: &Indexes, ev: &Evidence) {
+    let exes: Vec<Vec<String>> = found.iter_mut().map(|f| measure_size(f, indexes)).collect();
+    let shared = shared_exes(&exes);
+    for (f, exes) in found.iter_mut().zip(&exes) {
+        find_last_use(f, exes, ev, &shared);
+    }
+}
+
+/// An executable's name as Prefetch keeps it.
+fn prefetch_name(exe: &str) -> String {
+    name_of(exe).to_lowercase().chars().take(PREFETCH_NAME).collect()
+}
+
+/// The executable names (`prefetch_name`) that more than one program has,
+/// each a file of its own: Prefetch does not say which of them ran. Two
+/// entries that name the same file (a suite and its language pack) are one.
+fn shared_exes(programs: &[Vec<String>]) -> HashSet<String> {
+    let mut files: HashMap<String, Vec<HashSet<String>>> = HashMap::new();
+    for exes in programs {
+        let mut own: HashMap<String, HashSet<String>> = HashMap::new();
+        for e in exes {
+            own.entry(prefetch_name(e)).or_default().insert(path_key(e));
+        }
+        for (name, mut paths) in own {
+            let groups = files.entry(name).or_default();
+            // One program with every entry that has a file of it too.
+            let (same, others): (Vec<_>, Vec<_>) = std::mem::take(groups).into_iter().partition(|g| !g.is_disjoint(&paths));
+            paths.extend(same.into_iter().flatten());
+            *groups = others;
+            groups.push(paths);
+        }
+    }
+    files.into_iter().filter(|(_, groups)| groups.len() > 1).map(|(name, _)| name).collect()
+}
+
+/// Runtimes and tools many programs bring a copy of, also ones the list
+/// does not have: a start of one says nothing of the program it is in.
+const RUNTIMES: &[&str] = &[
+    "python.exe", "pythonw.exe", "python3.exe", "node.exe", "java.exe", "javaw.exe", "git.exe", "ffmpeg.exe", "ffprobe.exe", "adb.exe",
+    "7z.exe", "7za.exe", "curl.exe", "msedgewebview2.exe", "qtwebengineprocess.exe",
+];
+
+/// Whether `exe` (`prefetch_name`) is such a runtime, and the program not
+/// that runtime itself (`Node.js` has `node.exe`).
+fn is_borrowed_runtime(exe: &str, program: &str) -> bool {
+    RUNTIMES.contains(&exe) && !words(program).first().is_some_and(|w| w.len() >= 3 && exe.starts_with(w.as_str()))
+}
+
+/// Fills in a program's size (from the index, else its own estimate), and
+/// gives its executables.
+fn measure_size(f: &mut Found, indexes: &Indexes) -> Vec<String> {
     let mut exes = f.exes.clone();
     if let Some(home) = &f.home
         && let Some(shared) = indexes.of_path(home)
@@ -1519,6 +1566,11 @@ fn measure(f: &mut Found, indexes: &Indexes, ev: &Evidence) {
         f.program.size = Some(kb as u64 * 1024);
         f.program.size_source = "registry".into();
     }
+    exes
+}
+
+/// Fills in a program's last use, with what tells it (`shared`: `shared_exes`).
+fn find_last_use(f: &mut Found, exes: &[String], ev: &Evidence, shared: &HashSet<String>) {
     let home = f.home.as_deref().map(path_key);
     let exe_keys: Vec<String> = exes.iter().map(|e| path_key(e)).collect();
     let mut best: Option<(i64, &str)> = None;
@@ -1532,8 +1584,8 @@ fn measure(f: &mut Found, indexes: &Indexes, ev: &Evidence) {
         }
     }
     for exe in &exe_keys {
-        let name: String = name_of(exe).chars().take(PREFETCH_NAME).collect();
-        if is_generic_exe(&name) {
+        let name = prefetch_name(exe);
+        if is_generic_exe(&name) || shared.contains(&name) || is_borrowed_runtime(&name, &f.program.name) {
             continue;
         }
         if let Some(&t) = ev.prefetch.get(&name)
@@ -2329,6 +2381,40 @@ mod tests {
         let ev = Evidence { launches: vec![launch("microsoft.windowscalculator_8wekyb3d8bbwe!app", 5, at)], prefetch: HashMap::new(), access_kept: false };
         measure(&mut calc, &indexes, &ev);
         assert_eq!((calc.program.run_count, calc.program.last_used_source.as_deref()), (Some(5), Some("userassist")));
+    }
+
+    #[test]
+    fn a_start_prefetch_cannot_place_is_no_programs() {
+        let at = 133_500_000_000_000_000i64;
+        // Each with one executable its key names.
+        let with = |name: &str, exe: &str| {
+            let mut f = program(name, None, None);
+            f.exes.push(exe.into());
+            f
+        };
+        let mut found = [
+            // A runtime that comes with many programs, listed or not: whose copy ran is not known...
+            with("Old Editor", r"C:\Program Files\Old Editor\python.exe"),
+            // ...but for the program that is that runtime, while no other has it.
+            with("Node.js", r"C:\Program Files\nodejs\node.exe"),
+            with("Java 8 Update 401", r"C:\Program Files\Java\jre\bin\javaw.exe"),
+            // One name in two programs.
+            with("Painter One", r"C:\Program Files\Painter One\render.exe"),
+            with("Painter Two", r"C:\Program Files\Painter Two\render.exe"),
+            // The same file named by two entries (a suite and its language pack) is one program's.
+            with("Suite", r"C:\Program Files\Suite\suite.exe"),
+            with("Suite 한국어", r"c:\program files\suite\SUITE.exe"),
+            with("Own", r"C:\Program Files\Own\own.exe"),
+        ];
+        let runs = ["python.exe", "node.exe", "javaw.exe", "render.exe", "suite.exe", "own.exe"].map(|n| (n.to_string(), at));
+        let ev = Evidence { launches: Vec::new(), prefetch: HashMap::from(runs), access_kept: false };
+        measure_all(&mut found, &Indexes(HashMap::new()), &ev);
+        let used: Vec<&str> = found.iter().filter(|f| f.program.last_used.is_some()).map(|f| f.program.name.as_str()).collect();
+        assert_eq!(used, ["Node.js", "Java 8 Update 401", "Suite", "Suite 한국어", "Own"]);
+    }
+
+    fn measure(f: &mut Found, indexes: &Indexes, ev: &Evidence) {
+        measure_all(std::slice::from_mut(f), indexes, ev);
     }
 
     #[test]
