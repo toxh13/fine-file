@@ -512,7 +512,13 @@ fn known_folder(id: &GUID) -> Option<String> {
 
 /// `%NAME%` replaced by the environment variable, where there is one.
 fn expand_env(s: &str) -> String {
+    expand_vars(s).0
+}
+
+/// `expand_env`, and the names that look like a variable's and are none, in order.
+pub(crate) fn expand_vars(s: &str) -> (String, Vec<String>) {
     let mut out = String::new();
+    let mut unknown = Vec::new();
     let mut rest = s;
     while let Some(i) = rest.find('%') {
         out.push_str(&rest[..i]);
@@ -523,13 +529,19 @@ fn expand_env(s: &str) -> String {
                 rest = &after[j + 1..];
             }
             None => {
+                if let Some((name, _)) = after.split_once('%')
+                    && !name.is_empty()
+                    && !name.contains(['\\', '/'])
+                {
+                    unknown.push(name.to_string());
+                }
                 out.push('%');
                 rest = after;
             }
         }
     }
     out.push_str(rest);
-    out
+    (out, unknown)
 }
 
 fn filetime_of(t: SystemTime) -> Option<i64> {

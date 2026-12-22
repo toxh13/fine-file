@@ -1372,6 +1372,25 @@ fn reveal_path(path: String) -> Result<(), String> {
     win::reveal_path(&path)
 }
 
+#[derive(serde::Serialize)]
+struct ExpandedPath {
+    path: String,
+    unknown: Vec<String>,
+}
+
+/// A typed address with its %VARIABLES% put in. What exists as typed (quotes and blanks
+/// aside) is left alone: a folder's name may have percent signs.
+#[tauri::command(async)]
+fn expand_path(text: String) -> ExpandedPath {
+    let bare = text.trim();
+    let bare = bare.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(bare).trim();
+    if std::path::Path::new(bare).exists() {
+        return ExpandedPath { path: text, unknown: Vec::new() };
+    }
+    let (path, unknown) = programs::expand_vars(&text);
+    ExpandedPath { path, unknown }
+}
+
 /// Makes `parent\name` and returns its path. Fails if the name is taken.
 #[tauri::command]
 async fn create_folder(parent: String, name: String, app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
@@ -1717,6 +1736,7 @@ pub fn run() {
             search,
             open_path,
             reveal_path,
+            expand_path,
             rename_path,
             trash_paths,
             purge::delete_forever,
@@ -1857,6 +1877,32 @@ fn confirm_close(app: &AppHandle, label: &str) {
 mod tests {
     use super::*;
     use index::RawEntry;
+
+    #[test]
+    fn typed_variables_are_expanded() {
+        let root = std::env::var("SystemRoot").unwrap();
+        for typed in [r"%SystemRoot%\System32", r"%systemroot%\System32"] {
+            let got = expand_path(typed.into());
+            assert_eq!(got.path, format!(r"{root}\System32"));
+            assert!(got.unknown.is_empty());
+        }
+        let got = expand_path(r"%FF_NO_SUCH%\a".into());
+        assert_eq!((got.path.as_str(), got.unknown), (r"%FF_NO_SUCH%\a", vec!["FF_NO_SUCH".to_string()]));
+        for typed in [r"C:\100%", r"C:\a"] {
+            let got = expand_path(typed.into());
+            assert_eq!(got.path, typed);
+            assert!(got.unknown.is_empty());
+        }
+        // A folder that exists as typed (quotes and blanks aside) is not expanded.
+        let dir = std::env::temp_dir().join(format!("ff-expand-{}", std::process::id()));
+        let odd = dir.join("100%TEMP%");
+        std::fs::create_dir_all(&odd).unwrap();
+        let typed = format!(" \"{}\" ", odd.display());
+        let got = expand_path(typed.clone());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got.path, typed);
+        assert!(got.unknown.is_empty());
+    }
 
     #[test]
     fn the_updater_reads_a_signed_https_release_and_installs_it_passively() {

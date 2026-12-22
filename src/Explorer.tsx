@@ -782,6 +782,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   // The toolbar's second row (the command bar), and the address's breadcrumbs.
   const cmdBar = useRef<HTMLDivElement>(null);
   const crumbsBox = useRef<HTMLDivElement>(null);
+  const addressBox = useRef<HTMLInputElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLDivElement>(null);
 
@@ -1995,6 +1996,20 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     if ((await asked) === "file" && went === moves.current) revealFile(to);
   };
 
+  // An address with %VARIABLES% typed: they are put in first. A move made meanwhile wins.
+  const goExpanded = async (text: string) => {
+    const move = ++moves.current;
+    try {
+      const { path: full, unknown } = await api.expandPath(text);
+      if (move !== moves.current) return;
+      if (unknown.length) return toast(`"%${unknown[0]}%"라는 환경 변수가 없어요`, "error");
+      const to = typedPath(full);
+      if (to) goTyped(to);
+    } catch (err) {
+      if (move === moves.current) toast(String(err), "error");
+    }
+  };
+
   const openFile = (file: string) => api.open(file).catch((err) => toast(String(err), "error"));
 
   const changeView = (v: View) => {
@@ -2280,6 +2295,20 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
         ev.preventDefault();
         if (ev.repeat) return;
         void selectMode(ev.shiftKey ? "ai" : "name");
+        return;
+      }
+      // Ctrl+L, Alt+D: the address, to type in, all of it selected.
+      if (
+        !ev.shiftKey &&
+        ((ev.ctrlKey && !ev.altKey && isLetter(ev, "l")) || (ev.altKey && !ev.ctrlKey && isLetter(ev, "d")))
+      ) {
+        if (confirmTrash || trashFailed || dialog) return;
+        ev.preventDefault();
+        if (ev.repeat) return;
+        setEditingAddress(true);
+        // Open already: its focus handler does not run again.
+        addressBox.current?.focus();
+        addressBox.current?.select();
         return;
       }
       if (ev.altKey && ev.key === "ArrowLeft") {
@@ -3004,12 +3033,15 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
               setEditingAddress(false);
               // An empty address goes nowhere; the current folder comes back.
               setAddress(path);
+              // Left as it was, it is the folder shown, percent signs and all.
+              if (address !== path && /%[^%\\/]+%/.test(address)) return void goExpanded(address);
               const to = typedPath(address, path);
               if (to) goTyped(to);
             }}
           >
             {editingAddress ? (
               <input
+                ref={addressBox}
                 autoFocus
                 aria-label="주소"
                 value={address}

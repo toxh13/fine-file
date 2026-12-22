@@ -103,6 +103,7 @@ export const api = {
     invoke<SearchResult>("search", { query, under, limit }),
   open: (path: string) => invoke<void>("open_path", { path }),
   reveal: (path: string) => invoke<void>("reveal_path", { path }),
+  expandPath: (text: string) => invoke<{ path: string; unknown: string[] }>("expand_path", { text }),
   rename: (path: string, newName: string) => invoke<string>("rename_path", { path, newName }),
   trash: (paths: string[]) => invoke<TrashResult>("trash_paths", { paths }),
   /** Permanent delete; Windows asks first. `moved` holds what is no longer there. */
