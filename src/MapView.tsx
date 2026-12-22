@@ -602,10 +602,13 @@ interface Loaded {
 
 export function MapView({
   path,
+  scans,
   onNavigate,
   onOpen,
 }: {
   path: string;
+  /** Goes up when a scan or a sync ended: the folder is read again. */
+  scans: number;
   onNavigate(path: string): void;
   onOpen(path: string): void;
 }) {
@@ -652,7 +655,7 @@ export function MapView({
     return () => {
       stale = true;
     };
-  }, [path, depth, reload]);
+  }, [path, depth, reload, scans]);
 
   // The comparison with the scan before, the same way.
   useEffect(() => {
@@ -673,7 +676,7 @@ export function MapView({
     return () => {
       stale = true;
     };
-  }, [diffOn, path, depth, reload]);
+  }, [diffOn, path, depth, reload, scans]);
 
   useLayoutEffect(() => {
     const el = box.current;

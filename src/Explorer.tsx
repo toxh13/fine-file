@@ -777,6 +777,8 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   const [reveal, setReveal] = useState<{ dir: string; file: string } | null>(null);
   // Bumped by F5 and the refresh button: the size map draws again.
   const [mapNonce, setMapNonce] = useState(0);
+  // A scan or a sync ended: the map reads its folder again in place (its zoom and folds stay).
+  const [mapScans, setMapScans] = useState(0);
   // The toolbar's second row (the command bar), and the address's breadcrumbs.
   const cmdBar = useRef<HTMLDivElement>(null);
   const crumbsBox = useRef<HTMLDivElement>(null);
@@ -1145,11 +1147,12 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
 
   // What a hidden tab owes once it shows again: a listing, folders of the tree, a search run.
   // Live re-runs of a search wait on their own (pumpSearch).
-  const owed = useRef<{ list: boolean; tree: { dirs: Set<string> | null; gone: Set<string> } | null; search: boolean }>({
-    list: false,
-    tree: null,
-    search: false,
-  });
+  const owed = useRef<{
+    list: boolean;
+    tree: { dirs: Set<string> | null; gone: Set<string> } | null;
+    search: boolean;
+    map: boolean;
+  }>({ list: false, tree: null, search: false, map: false });
 
   // An AI 검색's hits in folders that changed (another program, Windows' own menu, a move, an
   // uninstaller): looked for on disk, a batch at a time, and left out once gone. The judge is not
@@ -1202,6 +1205,11 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       if (here) {
         const key = pathKey(here);
         const all = c.full.has(driveKey(here));
+        // A sync that ran by itself. Smaller changes do not redraw the map.
+        if (all) {
+          if (shown) setMapScans((n) => n + 1);
+          else later.map = true;
+        }
         // A change anywhere below the folder shown changes the size of one of its rows.
         const inside = all ? [] : dirs.filter((d) => isSameOrInside(d, key));
         const goneHere = removed.filter((r) => isSameOrInside(r, key));
@@ -1247,19 +1255,21 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   const resync = useCallback(() => {
     if (activeRef.current) {
       setSearchNonce((n) => n + 1);
+      setMapScans((n) => n + 1);
       refreshTree();
       reloadRef.current();
-    } else owed.current = { list: true, tree: { dirs: null, gone: new Set() }, search: true };
+    } else owed.current = { list: true, tree: { dirs: null, gone: new Set() }, search: true, map: true };
   }, [refreshTree]);
 
   // Shown again: catch up on what changed meanwhile.
   useEffect(() => {
     if (!active) return;
     const later = owed.current;
-    owed.current = { list: false, tree: null, search: false };
+    owed.current = { list: false, tree: null, search: false, map: false };
     if (later.list) reloadLive();
     if (later.tree) refreshTree(later.tree.dirs && [...later.tree.dirs], [...later.tree.gone]);
     if (later.search) setSearchNonce((n) => n + 1);
+    if (later.map) setMapScans((n) => n + 1);
     pumpRef.current();
   }, [active, reloadLive, refreshTree]);
 
@@ -3370,7 +3380,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
             </div>
           )}
 
-          {mapShown && <MapView key={mapNonce} path={path} onNavigate={navigate} onOpen={openFile} />}
+          {mapShown && <MapView key={mapNonce} scans={mapScans} path={path} onNavigate={navigate} onOpen={openFile} />}
 
           {gridShown && (
             <GridView
