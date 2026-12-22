@@ -469,7 +469,7 @@ function JobRow({ j, cancelling, errorsOpen, lost, onLostAnswer, onCancel, onDis
     meta = `${items}에서 멈췄어요`;
   }
   return (
-    <div className={`job ${j.state}`}>
+    <div className={`job ${j.state}${errors > 0 ? " troubled" : ""}`}>
       <div className="job-top">
         <span className="job-title" title={j.dest ? shown(j.dest) : undefined}>
           {/* A hard-link job (and its undo) has no destination; its folder, when it names one, is where it works. */}

@@ -572,6 +572,11 @@
   color: var(--ok);
 }
 
+/* Done, but not all of it. */
+.job.done.troubled .job-state {
+  color: var(--warn-text);
+}
+
 .job.failed .job-state {
   color: var(--danger);
 }
