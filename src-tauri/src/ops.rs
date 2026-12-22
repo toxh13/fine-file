@@ -925,7 +925,7 @@ impl Run {
                     // A file to be copied: what is there makes room once the copy is whole
                     // (`take_place`). Whether the bin takes it is known now, not after a long copy.
                     Choice::Overwrite if kind == Kind::File && (self.deep || !self.is_move) => {
-                        if let Err(why) = recyclable(src, &target, &existing) {
+                        if let Err(why) = recyclable(src, &target, &existing).and_then(|()| not_held(&target)) {
                             return self.give_up(src, meta, why);
                         }
                         spot = Spot::Over;
@@ -1532,6 +1532,15 @@ fn take_place(src: &Path, partial: &Path, target: &Path, bin: fn(&Path) -> Resul
 fn recycle(src: &Path, target: &Path, existing: &Metadata, bin: fn(&Path) -> Result<(), String>) -> Result<(), String> {
     recyclable(src, target, existing)?;
     bin(target).map_err(|why| format!("{NOT_RECYCLED}: {why}"))
+}
+
+/// Whether nobody has `target` open in a way that keeps it where it is, or
+/// why it stays. Anything else in the way is for the bin to say.
+fn not_held(target: &Path) -> Result<(), String> {
+    match open_itself(target, DELETE, false) {
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Err(format!("{NOT_RECYCLED}: {}", reason(&e))),
+        _ => Ok(()),
+    }
 }
 
 /// Whether `target` may go to the Recycle Bin to make room for `src`, or why
@@ -2635,6 +2644,28 @@ mod tests {
             let in_the_way = reason(&io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32));
             assert_eq!(job.errors, [src.join("a.pst"), from.join("a.pst")].map(|p| (shown(&p), in_the_way.clone())), "{op}");
             assert_eq!((job.state.as_str(), job.done_items, job.done_bytes), ("done", job.total_items, job.total_bytes), "{op}");
+        }
+    }
+
+    #[test]
+    fn a_file_in_use_is_known_to_stay_before_the_copy() {
+        fn never(_: &Path) -> Result<(), String> {
+            panic!("the bin was asked");
+        }
+        for (op, settings) in [("copy", TEST), ("move", ACROSS)] {
+            let t = Temp::new("overwrite-in-use");
+            let (src, dst) = (t.dir("src"), t.dir("dst"));
+            let (from, to) = (src.join("a.vhdx"), dst.join("a.vhdx"));
+            fs::write(&from, "new").unwrap();
+            fs::write(&to, "old").unwrap();
+            // Open as a program has it that lets nobody take it away.
+            let open = in_use(&to);
+            let (job, _) = run_with(op, &[&from], &dst, &[("overwrite", false)], Settings { bin: never, ..settings }, false);
+            drop(open);
+            let in_the_way = reason(&io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32));
+            assert_eq!((job.state.as_str(), job.errors), ("failed", vec![(shown(&from), format!("{NOT_RECYCLED}: {in_the_way}"))]), "{op}");
+            assert_eq!((names(&dst), fs::read_to_string(&to).unwrap()), (vec!["a.vhdx".to_string()], "old".to_string()), "{op}");
+            assert!(from.exists(), "{op}");
         }
     }
 
