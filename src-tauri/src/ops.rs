@@ -862,7 +862,7 @@ impl Run {
         for _ in 0..3 {
             let mut merge = false;
             if let Ok(existing) = std::fs::symlink_metadata(win::verbatim(&target)) {
-                let choice = if win::same_entry(src, &target) {
+                let choice = if same_place(src, &target) {
                     // Pasted where it already is: a copy takes the next free
                     // name, a move has nothing to do.
                     if self.is_move {
@@ -1610,6 +1610,32 @@ struct Place {
     why: &'static str,
 }
 
+/// Whether `target` is where `src` already is: the same entry under the same
+/// name in the same folder, however the paths lead there (another case, a
+/// junction on the way). Another name (hard link) of the same file is in the
+/// way like any other file.
+fn same_place(src: &Path, target: &Path) -> bool {
+    if !win::same_entry(src, target) {
+        return false;
+    }
+    // Followed, unlike `key_at`: a folder reached through a junction is that folder.
+    let folder = |p: &Path| {
+        let dir = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(win::verbatim(p.parent()?))
+            .ok()?;
+        dups::facts(&dir)?.key
+    };
+    let same_folder = match (folder(src), folder(target)) {
+        (Some(a), Some(b)) => a == b,
+        // Cannot be told: one entry, so taken for in place, where nothing is done to it.
+        _ => true,
+    };
+    let name = |p: &Path| p.file_name().map(PathBuf::from).unwrap_or_default();
+    same_folder && same_text(&name(src), &name(target))
+}
+
 /// `name (2).ext`, `name (3).ext`, ...: the first free name next to `target`.
 /// A folder's name is not split at a dot.
 fn free_name(target: &Path, is_dir: bool) -> Option<PathBuf> {
@@ -2200,6 +2226,45 @@ mod tests {
         let (job, _) = run("move", &[&src.join("a.txt")], &src, &[]);
         assert_eq!((job.state.as_str(), job.errors.len()), ("done", 0));
         assert_eq!(fs::read_to_string(src.join("a.txt")).unwrap(), "a");
+    }
+
+    #[test]
+    fn another_name_of_the_same_file_is_asked_about() {
+        let t = Temp::new("other-name");
+        let (src, dst) = (t.dir("src"), t.dir("dst"));
+        fs::write(src.join("a.txt"), "a").unwrap();
+        // One file under two names, as a merge of duplicates makes them.
+        fs::hard_link(src.join("a.txt"), dst.join("a.txt")).unwrap();
+        for op in ["copy", "move"] {
+            let (job, conflicts) = run(op, &[&src.join("a.txt")], &dst, &[("skip", false)]);
+            assert_eq!((job.state.as_str(), conflicts.len()), ("done", 1), "{op}");
+            assert_eq!((names(&src), names(&dst)), (vec!["a.txt".to_string()], vec!["a.txt".to_string()]), "{op}");
+        }
+        let (job, conflicts) = run("move", &[&src.join("a.txt")], &dst, &[("rename", false)]);
+        assert_eq!((job.state.as_str(), job.errors.len(), conflicts.len()), ("done", 0, 1));
+        assert!(names(&src).is_empty());
+        assert_eq!(names(&dst), ["a (2).txt", "a.txt"]);
+    }
+
+    #[test]
+    fn where_it_is_already_is_known_by_any_path() {
+        let t = Temp::new("same-place");
+        let src = t.dir("src");
+        fs::write(src.join("a.txt"), "a").unwrap();
+        fs::hard_link(src.join("a.txt"), t.0.join("other.txt")).unwrap();
+        create_junction(&t.0.join("link"), &src).unwrap();
+        // The folder in another case, and through a junction.
+        for dest in [t.0.join("SRC"), t.0.join("link")] {
+            for name in ["a.txt", "A.TXT"] {
+                let (job, conflicts) = run("move", &[&src.join(name)], &dest, &[]);
+                assert_eq!((job.state.as_str(), job.errors.len(), conflicts.len()), ("done", 0, 0), "{name} into {}", dest.display());
+                assert_eq!(names(&src), ["a.txt"]);
+            }
+        }
+        let (job, conflicts) = run("copy", &[&t.0.join("link").join("a.txt")], &src, &[]);
+        assert_eq!((job.state.as_str(), job.errors.len(), conflicts.len()), ("done", 0, 0));
+        assert_eq!(names(&src), ["a (2).txt", "a.txt"]);
+        fs::remove_dir(t.0.join("link")).unwrap();
     }
 
     #[test]
