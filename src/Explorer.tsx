@@ -2080,8 +2080,10 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   };
 
   const copyPaths = (items: Entry[]) => {
-    navigator.clipboard.writeText(items.map((i) => i.path).join("\r\n"));
-    toast("경로를 복사했어요");
+    navigator.clipboard.writeText(items.map((i) => i.path).join("\r\n")).then(
+      () => toast("경로를 복사했어요"),
+      () => toast("경로를 복사하지 못했어요", "error"),
+    );
   };
 
   // Copy and cut put the files on the Windows clipboard, so Explorer (and other programs) can
