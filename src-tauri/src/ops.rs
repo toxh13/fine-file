@@ -450,8 +450,9 @@ struct Settings {
     /// Makes the hard link a merge puts in place of a copy (new name, the
     /// open file that stays); tests make it fail.
     hard_link: fn(&Path, &File) -> io::Result<()>,
-    /// Sends the old bytes of a merged copy to the Recycle Bin, once
-    /// `binless` found nothing in the way; tests keep the real bin out of it.
+    /// Sends the old bytes of a merged copy, or an item that is overwritten,
+    /// to the Recycle Bin, once `binless` found nothing in the way; tests keep
+    /// the real bin out of it.
     bin: fn(&Path) -> Result<(), String>,
     /// What the link rule says of a file a merge would make one with another
     /// (path, size): `links::verdict`; tests judge their own folder.
@@ -685,7 +686,7 @@ struct Within<'a> {
     /// that keeps its permissions. Never with DELETE: a folder to merge is
     /// opened again and held (`put_dir`), which a handle with DELETE keeps
     /// from being done. A move within the volume opens it for that when it
-    /// renames it (`rename_child`).
+    /// renames it, or makes room for it (`open_to_rename`).
     entry: &'a File,
 }
 
@@ -867,6 +868,7 @@ impl Run {
         // A name that gets taken between the look and the copy is asked about again.
         for _ in 0..3 {
             let mut merge = false;
+            let mut opened = None;
             if let Ok(existing) = std::fs::symlink_metadata(win::verbatim(&target)) {
                 let choice = if same_place(src, &target) {
                     // Pasted where it already is: a copy takes the next free
@@ -890,14 +892,23 @@ impl Run {
                     // Folder onto folder: the contents go in, each name asked about on its own.
                     Choice::Overwrite if kind == Kind::Dir => merge = true,
                     Choice::Overwrite => {
-                        if let Err(why) = recycle(src, &target, &existing) {
+                        // What is there makes room only for what can go there: one a program has
+                        // open, or that may not be moved, would leave the name to nobody. Opened
+                        // for its rename from here on, so nothing gets in the way of that later.
+                        if self.is_move && !self.deep && let Some(w) = within {
+                            match open_to_rename(w, src) {
+                                Ok(file) => opened = Some(file),
+                                Err(e) => return self.give_up(src, meta, reason(&e)),
+                            }
+                        }
+                        if let Err(why) = recycle(src, &target, &existing, self.settings.bin) {
                             return self.give_up(src, meta, why);
                         }
                     }
                     Choice::Cancel => return Err(Stop),
                 }
             }
-            if let Some(complete) = self.put(src, meta, kind, &target, merge, within)? {
+            if let Some(complete) = self.put(src, meta, &target, merge, within, opened)? {
                 return Ok(complete);
             }
         }
@@ -933,13 +944,16 @@ impl Run {
 
     /// Puts `src` at `target`, which is free (or the folder to merge into).
     /// None when the name got taken meanwhile. `within`: `src` as opened in
-    /// its held folder (`transfer`).
-    fn put(&mut self, src: &Path, meta: &Metadata, kind: Kind, target: &Path, merge: bool, within: Option<Within>) -> Result<Option<bool>, Stop> {
+    /// its held folder (`transfer`). `opened`: `src` where it is open for its
+    /// rename already.
+    fn put(&mut self, src: &Path, meta: &Metadata, target: &Path, merge: bool, within: Option<Within>, opened: Option<File>) -> Result<Option<bool>, Stop> {
         if self.is_move && !self.deep && !merge {
             // The very entry its folder holds, through its handle, where there is one.
-            let renamed = match (within, src.file_name()) {
-                (Some(w), Some(name)) => rename_child(w, name, target),
-                _ => rename_entry(src, target),
+            // Closed again by the time it is copied after all.
+            let renamed = match (opened, within) {
+                (Some(file), _) => rename_open(&file, target),
+                (None, Some(w)) => open_to_rename(w, src).and_then(|file| rename_open(&file, target)),
+                (None, None) => rename_entry(src, target),
             };
             match renamed {
                 Ok(()) => {
@@ -957,7 +971,7 @@ impl Run {
                     self.info.total_bytes += bytes - file_len(meta);
                     self.info.total_items += items - 1;
                     self.deep = true;
-                    let put = self.put(src, meta, kind, target, merge, within);
+                    let put = self.put(src, meta, target, merge, within, None);
                     self.deep = false;
                     return put;
                 }
@@ -967,7 +981,7 @@ impl Run {
                 }
             }
         }
-        match kind {
+        match kind_of(meta) {
             Kind::File => self.put_file(src, meta, target, within.map(|w| w.entry)),
             Kind::Link { dir } => self.put_link(src, target, dir, within.map(|w| w.entry)),
             Kind::Dir => self.put_dir(src, meta, target, merge, within),
@@ -1451,8 +1465,9 @@ unsafe extern "system" fn copy_progress(
 }
 
 /// Sends `target` to the Recycle Bin to make room for `src`, or says why it
-/// stays. Never deletes for good: the same checks as `trash_paths`.
-fn recycle(src: &Path, target: &Path, existing: &Metadata) -> Result<(), String> {
+/// stays. Never deletes for good: the same checks as `trash_paths`. `bin` is
+/// `Settings::bin`.
+fn recycle(src: &Path, target: &Path, existing: &Metadata, bin: fn(&Path) -> Result<(), String>) -> Result<(), String> {
     // The shell would take `abc.` for `abc` and put that one in the bin.
     if !win::shell_can_name(target) {
         return Err(ODD_NAME.into());
@@ -1477,7 +1492,7 @@ fn recycle(src: &Path, target: &Path, existing: &Metadata) -> Result<(), String>
             Binless::Unknown => NOT_RECYCLED.into(),
         });
     }
-    to_bin(target).map_err(|why| format!("{NOT_RECYCLED}: {why}"))
+    bin(target).map_err(|why| format!("{NOT_RECYCLED}: {why}"))
 }
 
 /// Why an item would not go to the Recycle Bin: Windows would delete it for
@@ -2345,7 +2360,7 @@ mod tests {
         assert_eq!(job.errors, [(a.join("a").to_string_lossy().into_owned(), KIND_DIFFERS.to_string())]);
         assert_eq!(fs::read_to_string(a.join("a")).unwrap(), "inner");
         // And the bin is never asked to take it: the check comes first.
-        assert_eq!(recycle(&a.join("a"), &a, &fs::symlink_metadata(&a).unwrap()), Err(HOLDS_SOURCE.to_string()));
+        assert_eq!(recycle(&a.join("a"), &a, &fs::symlink_metadata(&a).unwrap(), test_bin), Err(HOLDS_SOURCE.to_string()));
         assert!(a.join("a").exists());
     }
 
@@ -2366,7 +2381,7 @@ mod tests {
         fs::write(dst.join("d").join("inside.txt"), "x").unwrap();
         let paths = [src.join("a.txt"), src.join("d"), src.join("b.txt")];
         let sources: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-        let (job, conflicts) = run("copy", &sources, &dst, &[("overwrite", true), ("overwrite", false)]);
+        let (job, conflicts) = run_with("copy", &sources, &dst, &[("overwrite", true), ("overwrite", false)], Settings { bin: to_bin, ..TEST }, false);
         assert_eq!(job.state, "done", "{:?}", job.errors);
         assert_eq!(conflicts.len(), 2);
         assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "new");
@@ -2447,6 +2462,47 @@ mod tests {
             assert_eq!(job.done_items, job.total_items);
             assert_eq!(*tried.lock().unwrap(), [false, false]);
         }
+    }
+
+    /// Open as a program would that lets others read and write it, but not rename or delete it.
+    fn in_use(p: &Path) -> File {
+        fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(p).unwrap()
+    }
+
+    #[test]
+    fn a_merge_overwrites_nothing_with_what_it_cannot_move() {
+        let t = Temp::new("merge-in-use");
+        let (src, dst) = (t.dir("src"), t.dir("dst"));
+        let (from, into) = (src.join("m"), dst.join("m"));
+        for (dir, text) in [(&from, "new"), (&into, "old")] {
+            fs::create_dir(dir).unwrap();
+            for name in ["a.xlsx", "b.xlsx", "free.xlsx", "swapped.xlsx"] {
+                fs::write(dir.join(name), text).unwrap();
+            }
+        }
+        let open = [in_use(&from.join("a.xlsx")), in_use(&from.join("b.xlsx"))];
+        // Another file gets its name once it was looked at.
+        let (at, aside) = (from.join("swapped.xlsx"), t.0.join("aside.xlsx"));
+        let hook = move |job: &JobInfo| {
+            if job.current.as_deref() == Some(&*at.to_string_lossy()) && !aside.exists() {
+                fs::rename(&at, &aside).unwrap();
+                fs::write(&at, "another").unwrap();
+            }
+        };
+        let answers = Mutex::new(VecDeque::from([("overwrite", true)]));
+        let sink = Sink { answers, on_progress: Some(Arc::new(hook)), ..Sink::default() };
+        let job = wait(start("move", vec![shown(&from)], shown(&dst), sink, TEST).unwrap());
+        drop(open);
+        let there = |dir: &Path| names(dir).into_iter().map(|n| (fs::read_to_string(dir.join(&n)).unwrap(), n)).collect::<Vec<_>>();
+        let list = |of: &[(&str, &str)]| of.iter().map(|(text, name)| (text.to_string(), name.to_string())).collect::<Vec<_>>();
+        // What stays leaves the one it was to take the place of where it is.
+        assert_eq!(there(&into), list(&[("old", "a.xlsx"), ("old", "b.xlsx"), ("new", "free.xlsx"), ("old", "swapped.xlsx")]));
+        assert_eq!(there(&from), list(&[("new", "a.xlsx"), ("new", "b.xlsx"), ("another", "swapped.xlsx")]));
+        assert_eq!(names(&dst.join("bin")), ["m free.xlsx"]);
+        let in_the_way = reason(&io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32));
+        let why = [("a.xlsx", in_the_way.clone()), ("b.xlsx", in_the_way), ("swapped.xlsx", ENTRY_MOVED.to_string())];
+        assert_eq!(job.errors, why.map(|(name, why)| (shown(&from.join(name)), why)));
+        assert_eq!((job.state.as_str(), job.done_items), ("done", job.total_items));
     }
 
     #[test]
@@ -7594,16 +7650,17 @@ fn create_hard_link(link: &Path, existing: &File) -> io::Result<()> {
     set_name(&same, &name, FILE_LINK_INFORMATION)
 }
 
-/// Moves the entry `within`, called `name` in its held folder, to `target` on
-/// its volume, never over anything (`rename_open`): opened in that folder with
-/// DELETE for just that, and only if it is the entry it was.
-fn rename_child(within: Within, name: &OsStr, target: &Path) -> io::Result<()> {
+/// Opens the entry `within`, at `src`, in its held folder with DELETE, to be
+/// moved on its volume (`rename_open`), and only if it is the entry it was.
+/// While it is open nobody can open it in a way that would keep it there.
+fn open_to_rename(within: Within, src: &Path) -> io::Result<File> {
+    let name = src.file_name().ok_or_else(|| io::Error::from_raw_os_error(ERROR_INVALID_NAME as i32))?;
     let file = open_child(within.folder, name, DELETE, false)?;
     let key = |f: &File| dups::facts(f).and_then(|f| f.key);
     if key(&file) != key(within.entry) {
         return Err(io::Error::other(ENTRY_MOVED));
     }
-    rename_open(&file, target)
+    Ok(file)
 }
 
 /// Moves the entry open as `file` (with DELETE) to `target`, on its volume,
