@@ -2795,6 +2795,25 @@ fn in_downloads(folder: &str) -> bool {
     folder.split('\\').any(|d| matches!(d.to_lowercase().as_str(), "downloads" | "download" | "다운로드"))
 }
 
+/// Whether an item, or anything in it, changed after `since`: a folder's own
+/// time says nothing of the files deeper in it.
+fn changed_since(ix: &Index, item: u32, since: i64) -> bool {
+    let mut stack = vec![item];
+    while let Some(i) = stack.pop() {
+        let n = &ix.nodes[i as usize];
+        if n.flags & FLAG_DELETED != 0 {
+            continue;
+        }
+        if n.modified > since {
+            return true;
+        }
+        if n.flags & FLAG_DIR != 0 && n.flags & FLAG_REPARSE == 0 {
+            stack.extend(ix.children_of(i));
+        }
+    }
+    false
+}
+
 /// "cleanup": cache and temp folders and files (`classify` "cache"),
 /// installers and archives in Downloads older than OLD_DOWNLOAD_DAYS, and
 /// big files not changed for BIG_OLD_DAYS. All to the Recycle Bin; the safe
@@ -2815,7 +2834,7 @@ fn cleanup_steps(ix: &Index, top: u32, top_path: &str, now: i64) -> Vec<PlanStep
             if n.flags & (FLAG_DELETED | FLAG_REPARSE | FLAG_HARDLINK) != 0 || n.size == 0 || is_ops_name(name) {
                 continue;
             }
-            let recent = age(n.modified) < RECENT;
+            let recent = changed_since(ix, c, now - RECENT);
             let risk = if temp && by_programs && !recent { "safe" } else { "caution" };
             let mut reason = if !temp {
                 "캐시 폴더에 있는 항목이에요. 지워도 프로그램이 다시 만들어요 (처음 열 때 조금 느릴 수 있어요).".to_string()
@@ -4219,6 +4238,26 @@ mod tests {
             let undo = Inverse::Restore { path: item.clone(), real: item.clone(), deleted_from: 0, deleted_to: 0, is_dir: None };
             assert_eq!(check_undo(&Ctx::now(), &t.root(), "trash", &undo), Ok(()), "{item}");
         }
+    }
+
+    #[test]
+    fn a_temp_folder_is_as_new_as_what_is_in_it() {
+        let now = 1_000_000 * DAY;
+        let ix = index_of(
+            &[
+                // The folder's own time is old: only what is deeper in it changed today.
+                (r"Users\me\AppData\Local\Temp\app", true, 0, 0, 3),
+                (r"Users\me\AppData\Local\Temp\app\sub", true, 0, 0, 3),
+                (r"Users\me\AppData\Local\Temp\app\sub\log.txt", false, 5 * MB, 5 * MB, 0),
+                (r"Users\me\AppData\Local\Temp\done\sub\log.txt", false, 4 * MB, 4 * MB, 3),
+            ],
+            now,
+        );
+        let top = r"C:\Users\me";
+        let steps = cleanup_steps(&ix, ix.find(top).unwrap(), top, now);
+        let got = froms(&steps);
+        assert_eq!(got, [(r"C:\Users\me\AppData\Local\Temp\app", "caution", false), (r"C:\Users\me\AppData\Local\Temp\done", "safe", true)]);
+        assert!(steps[0].reason.contains("하루 안에 바뀌어서"), "{}", steps[0].reason);
     }
 
     #[test]
