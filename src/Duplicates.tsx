@@ -49,6 +49,9 @@ export function Dialog({
   children: React.ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  // Where the focus goes back to. Asked for before anything of the dialog is
+  // there: a field in it with autoFocus has the focus by the time effects run.
+  const [before] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   const close = useRef(onClose);
   useEffect(() => {
     close.current = onClose;
@@ -57,7 +60,6 @@ export function Dialog({
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const controls = () =>
       Array.from(
         el.querySelectorAll<HTMLElement>(
@@ -100,7 +102,7 @@ export function Dialog({
       const now = document.activeElement;
       if (before?.isConnected && (now === null || now === document.body || el.contains(now))) before.focus();
     };
-  }, []);
+  }, [before]);
 
   return (
     <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && onBackdrop?.()}>
