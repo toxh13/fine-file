@@ -495,6 +495,29 @@ const applied = (s: PlanStep) => s.selected && (s.state === "pending" || s.state
  */
 const inTrees = (s: PlanStep) => !(s.state === "skipped" && s.error);
 
+/** Whether a step works in (or on) the folder `made`, which another step makes (plans.rs `needs_folder`). */
+function needsFolder(s: PlanStep, made: string): boolean {
+  const k = made.toLowerCase();
+  const below = (p: string) => p.toLowerCase().startsWith(`${k}\\`);
+  return (
+    below(s.from) ||
+    (s.action !== "mkdir" && s.from.toLowerCase() === k) ||
+    ((s.action === "move" || s.action === "rename") && !!s.to && below(s.to))
+  );
+}
+
+/**
+ * The selection with the new folders and the steps that need them in step: a step the user just picked
+ * (`picked`) brings the folders it needs, and one whose folder stays out is left out too.
+ */
+function withFolders(steps: PlanStep[], picked: Set<number>): PlanStep[] {
+  const needs = (m: PlanStep) => (s: PlanStep) => s !== m && s.selected && s.state === "pending" && needsFolder(s, m.from);
+  const makes = (s: PlanStep) => s.action === "mkdir" && s.state === "pending" && !s.selected;
+  const brought = steps.map((m) => (makes(m) && steps.some((s) => picked.has(s.id) && needs(m)(s)) ? { ...m, selected: true } : m));
+  const out = brought.filter(makes);
+  return brought.map((s) => (out.some((m) => needs(m)(s)) ? { ...s, selected: false } : s));
+}
+
 /** In the after tree, what an item a step moved says of where it was and what it was called. */
 function liveNote(e: Live): string | undefined {
   const was = e.origin?.segs;
@@ -931,18 +954,24 @@ function OnePlan({ planId, onClose, onNavigate }: PlanViewProps) {
     return () => clearInterval(t);
   }, [running, load]);
 
-  /** Sets `selected` of every pending step `f` answers for (null leaves it). */
-  const edit = (f: (s: PlanStep) => boolean | null) => {
+  /**
+   * Sets `selected` of every pending step `f` answers for (null leaves it). A step picked by its own
+   * (or its group's) check box brings the new folders it needs (`bring`); one picked by risk does not.
+   */
+  const edit = (f: (s: PlanStep) => boolean | null, bring = false) => {
     const p = planRef.current;
     if (!p || p.state !== "draft" || busy) return;
-    let changed = false;
-    const steps = p.steps.map((s) => {
-      const v = s.state === "pending" ? f(s) : null;
-      if (v === null || v === s.selected) return s;
-      changed = true;
-      return { ...s, selected: v };
-    });
-    if (!changed) return;
+    const picked = new Set<number>();
+    const steps = withFolders(
+      p.steps.map((s) => {
+        const v = s.state === "pending" ? f(s) : null;
+        if (v === null || v === s.selected) return s;
+        if (v && bring) picked.add(s.id);
+        return { ...s, selected: v };
+      }),
+      picked,
+    );
+    if (steps.every((s, i) => s.selected === p.steps[i].selected)) return;
     put({ ...p, steps });
     version.current++;
     setSave({ state: "idle" });
@@ -1412,7 +1441,7 @@ function OnePlan({ planId, onClose, onNavigate }: PlanViewProps) {
                               }}
                               onChange={(e) => {
                                 const on = e.target.checked;
-                                edit((x) => (ids.has(x.id) ? on : null));
+                                edit((x) => (ids.has(x.id) ? on : null), true);
                               }}
                             />
                             <button className="plan-group-toggle" aria-expanded={!shut} title={shown(g.folder)} onClick={() => toggleGroup(g.key)}>
@@ -1443,7 +1472,7 @@ function OnePlan({ planId, onClose, onNavigate }: PlanViewProps) {
                                       disabled={!editable || s.state !== "pending"}
                                       onChange={(e) => {
                                         const on = e.target.checked;
-                                        edit((x) => (x.id === s.id ? on : null));
+                                        edit((x) => (x.id === s.id ? on : null), true);
                                       }}
                                     />
                                     <ActBadge action={s.action} />

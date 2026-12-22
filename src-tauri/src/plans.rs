@@ -138,6 +138,7 @@ const NAME_TAKEN: &str = "같은 이름이 이미 있어요 (덮어쓰지 않아
 const SAME_PLACE: &str = "이미 그 자리에 있어요";
 const INTO_ITSELF: &str = "폴더를 그 폴더 안으로 옮길 수 없어요";
 const NO_PARENT: &str = "넣을 폴더가 없어요";
+const FOLDER_NOT_CHOSEN: &str = "이 단계에 필요한 \"새 폴더\" 단계를 고르지 않아서 실행하지 않았어요";
 const NOT_SAME_FOLDER: &str = "이름 바꾸기는 같은 폴더 안에서만 해요";
 const NOT_NTFS: &str = "NTFS 드라이브에서만 압축할 수 있어요";
 const ONLY_FOLDERS: &str = "폴더만 다른 드라이브로 옮길 수 있어요";
@@ -989,11 +990,23 @@ fn on_ntfs(path: &str) -> bool {
     win::drive(&path[..2]).is_some_and(|d| d.fs.eq_ignore_ascii_case("NTFS"))
 }
 
+/// Whether `step` works in (or on) the folder `made`, which another step
+/// makes: it takes an item from there, or puts one there.
+fn needs_folder(step: &PlanStep, made: &str) -> bool {
+    let puts = matches!(step.action.as_str(), "move" | "rename");
+    below(&step.from, made)
+        || (step.action != "mkdir" && key(&step.from) == key(made))
+        || (puts && step.to.as_deref().is_some_and(|to| below(to, made)))
+}
+
 /// Checks every step of a draft again (with the copies its duplicates leave,
 /// `keeps`): one that holds is "pending", one that does not is "skipped"
-/// with why, and cannot stay selected.
+/// with why, and cannot stay selected. Nor can one that needs a folder whose
+/// own step is not selected.
 fn review(plan: &mut Plan, ctx: &Ctx, keeps: &[Keep]) {
     let mut made = Made::default();
+    // The folders that steps not selected would make.
+    let mut unmade: Vec<String> = Vec::new();
     let twins = needs_keeps(plan);
     for s in &mut plan.steps {
         let checked = check(ctx, &plan.root, s, Some(&made)).and_then(|output| {
@@ -1008,6 +1021,12 @@ fn review(plan: &mut Plan, ctx: &Ctx, keeps: &[Keep]) {
             Ok(output) => {
                 s.state = "pending".into();
                 s.error = None;
+                if unmade.iter().any(|folder| needs_folder(s, folder)) {
+                    s.selected = false;
+                }
+                if s.action == "mkdir" && !s.selected {
+                    unmade.push(s.from.clone());
+                }
                 if let Some((path, is_dir)) = output {
                     if matches!(s.action.as_str(), "move" | "rename")
                         && let Some(from) = norm(&s.from)
@@ -1623,6 +1642,7 @@ fn execute(store: &Store, id: &str, events: &dyn Events) {
         let keep = file.keep_of(step.id).filter(|_| step.action == "trash").cloned();
         let taken = keep.as_ref().is_some_and(|k| twin_taken(&file.plan.steps, step.id, k));
         let unknown = keep.is_none() && step.action == "trash" && needs_keeps(&file.plan);
+        let unmade = file.plan.steps[..i].iter().any(|m| m.action == "mkdir" && !m.selected && m.error.is_none() && needs_folder(&step, &m.from));
         let ran = catch_unwind(AssertUnwindSafe(|| {
             // A duplicate goes only while the copy that stays is there with the same content.
             if unknown {
@@ -1637,7 +1657,8 @@ fn execute(store: &Store, id: &str, events: &dyn Events) {
                 }
             }
             // Checked again right before it runs: the disk may have changed since the draft.
-            check(&ctx, &root, &step, None)?;
+            check(&ctx, &root, &step, None)
+                .map_err(|why| if unmade && (why == NO_PARENT || why == MISSING) { FOLDER_NOT_CHOSEN.into() } else { why })?;
             run_step(&step, events, &mut |p: &Path| progress.at(events, p))
         }));
         let s = &mut file.plan.steps[i];
@@ -3946,6 +3967,52 @@ mod tests {
             run(&store, "p-twin-ok", Work::Undo);
             assert_eq!(fs::read(&dup).unwrap(), content);
         }
+    }
+
+    #[test]
+    fn steps_into_a_new_folder_go_only_with_the_step_that_makes_it() {
+        let _turn = one_at_a_time();
+        let t = Temp::new("no-folder");
+        let store = t.store();
+        let a = t.file("a.txt", b"apple");
+        let b = t.file("b.txt", b"banana");
+        let c = t.file("c.txt", b"cherry");
+        fs::create_dir(t.path("there")).unwrap();
+        let mut steps = vec![
+            step(1, "mkdir", &t.path("new"), None),
+            step(2, "move", &a, Some(&t.path(r"new\a.txt"))),
+            step(3, "mkdir", &t.path(r"new\deep"), None),
+            step(4, "move", &b, Some(&t.path(r"NEW\deep\b.txt"))),
+            step(5, "rename", &t.path(r"new\a.txt"), Some(&t.path(r"new\a2.txt"))),
+            step(6, "move", &c, Some(&t.path(r"there\c.txt"))),
+        ];
+        steps[0].selected = false;
+        let mut draft = plan("p-no-folder", &t.root(), "rules", steps.clone());
+        review(&mut draft, &Ctx::now(), &[]);
+        assert!(draft.steps.iter().all(|s| s.state == "pending" && s.error.is_none()), "each can still be chosen: {:?}", draft.steps);
+        assert_eq!(draft.steps.iter().filter(|s| s.selected).map(|s| s.id).collect::<Vec<_>>(), [6]);
+        // With the folder's step chosen, nothing changes.
+        let mut whole = draft.clone();
+        whole.steps.iter_mut().for_each(|s| s.selected = true);
+        review(&mut whole, &Ctx::now(), &[]);
+        assert!(whole.steps.iter().all(|s| s.selected));
+
+        // A plan file that has them chosen all the same: they do not run, and say why.
+        store.write(&PlanFile::new(plan("p-no-folder", &t.root(), "rules", steps.clone()))).unwrap();
+        run(&store, "p-no-folder", Work::Execute);
+        let after = store.load("p-no-folder").unwrap().plan;
+        let states: Vec<(&str, Option<&str>)> = after.steps.iter().map(|s| (s.state.as_str(), s.error.as_deref())).collect();
+        let why = ("failed", Some(FOLDER_NOT_CHOSEN));
+        assert_eq!(states, [("skipped", None), why, why, why, why, ("done", None)]);
+        assert_eq!((fs::read(&a).unwrap(), fs::read(&b).unwrap()), (b"apple".to_vec(), b"banana".to_vec()));
+
+        // The folder is on disk by then: they run.
+        fs::create_dir(t.path("new")).unwrap();
+        steps.pop();
+        store.write(&PlanFile::new(plan("p-folder-there", &t.root(), "rules", steps))).unwrap();
+        run(&store, "p-folder-there", Work::Execute);
+        assert_eq!(store.load("p-folder-there").unwrap().plan.state, "done");
+        assert_eq!(fs::read(t.path(r"new\a2.txt")).unwrap(), b"apple");
     }
 
     #[test]
