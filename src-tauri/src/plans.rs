@@ -2564,7 +2564,6 @@ fn rules_plan(store: &Store, kind: &str, root: &str, shared: &crate::Shared) -> 
     let now = now_filetime();
     // Found before the index is locked: asking every drive takes a moment.
     let target = if kind == "relocate" { relocation_target(root) } else { None };
-    let mut groups = 0usize;
     // Each step with, for a duplicate, the copy that stays.
     let steps: Vec<(PlanStep, Option<Keep>)> = {
         let ix = shared.read().unwrap_or_else(PoisonError::into_inner);
@@ -2594,7 +2593,6 @@ fn rules_plan(store: &Store, kind: &str, root: &str, shared: &crate::Shared) -> 
                 // The index is let go while the files are read.
                 drop(ix);
                 let report = dups::find_now(candidates)?;
-                groups = report.groups.len();
                 dedupe_steps(&report.groups).into_iter().map(|(s, k)| (s, Some(k))).collect()
             }
             _ => return Err(BAD_KIND.into()),
@@ -2615,7 +2613,7 @@ fn rules_plan(store: &Store, kind: &str, root: &str, shared: &crate::Shared) -> 
         }
     }
     let steps: Vec<PlanStep> = steps.into_iter().map(|(s, _)| s).collect();
-    let (title, summary) = rules_text(kind, &steps, groups, target.as_ref().map(|(d, _)| d.as_str()), n_dropped, left, limited);
+    let (title, summary) = rules_text(kind, &steps, groups_of(&keeps), target.as_ref().map(|(d, _)| d.as_str()), n_dropped, left, limited);
     if steps.is_empty() {
         return Ok(RulesResult { plan: None, summary, dropped, left });
     }
@@ -2633,6 +2631,11 @@ fn rules_plan(store: &Store, kind: &str, root: &str, shared: &crate::Shared) -> 
     };
     store.write(&PlanFile { keeps, ..PlanFile::new(plan.clone()) }).map_err(|e| e.to_string())?;
     Ok(RulesResult { plan: Some(plan), summary, dropped, left })
+}
+
+/// How many groups of duplicates the steps are of: each has one copy that stays.
+fn groups_of(keeps: &[Keep]) -> usize {
+    keeps.iter().map(|k| key(&k.path)).collect::<HashSet<_>>().len()
 }
 
 /// A Recycle Bin step another part of the app found by its own rules.
@@ -2714,7 +2717,7 @@ fn rules_text(kind: &str, steps: &[PlanStep], groups: usize, target: Option<&str
             if n == 0 {
                 "지울 만한 중복 파일을 찾지 못했어요".to_string()
             } else {
-                format!("{groups}묶음에서 {n}개 파일, 모두 {} — 묶음마다 가장 최근 파일 하나를 남기고 휴지통으로 보내요.", size_text(total))
+                format!("{groups}묶음에서 {n}개 파일, 모두 {} — 묶음마다 가장 최근 파일을 남기고 다른 사본을 휴지통으로 보내요. 프로그램 폴더의 사본과 다른 이름(하드 링크)이 있는 사본은 그대로 둬요.", size_text(total))
             },
         ),
         "shrink" => {
@@ -4218,6 +4221,13 @@ mod tests {
         assert_eq!(got.dropped, vec![drop_of(MISSING, 1)]);
         assert_eq!(got.summary, "정리할 캐시·임시 파일을 찾지 못했어요");
         assert!(store.list().is_empty());
+    }
+
+    #[test]
+    fn only_groups_with_a_step_are_counted() {
+        let keep = |step, path: &str| Keep { step, path: path.into(), size: MB, hash: "h".into() };
+        assert_eq!(groups_of(&[keep(1, r"C:\a\x.zip"), keep(2, r"C:\a\x.zip"), keep(3, r"C:\b\y.zip")]), 2);
+        assert_eq!(groups_of(&[]), 0);
     }
 
     #[test]
