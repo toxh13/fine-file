@@ -66,10 +66,12 @@ function progress(j: JobInfo): number | null {
 }
 
 function formatEta(s: number): string {
-  if (s < 60) return `${Math.max(1, Math.round(s))}초`;
-  if (s < 3600) return `${Math.round(s / 60)}분`;
-  const h = Math.floor(s / 3600);
-  const m = Math.round((s % 3600) / 60);
+  if (s < 59.5) return `${Math.max(1, Math.round(s))}초`;
+  // Rounded before it is split, so 59.9 minutes is an hour, not "60분".
+  const min = Math.round(s / 60);
+  if (min < 60) return `${min}분`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
   return m > 0 ? `${h}시간 ${m}분` : `${h}시간`;
 }
 
