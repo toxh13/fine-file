@@ -77,7 +77,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_TEMPORARY, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_LIST_DIRECTORY, FILE_READ_DATA, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, INVALID_FILE_ATTRIBUTES, READ_CONTROL, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
+    FILE_LIST_DIRECTORY, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, INVALID_FILE_ATTRIBUTES, READ_CONTROL, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
     SYMBOLIC_LINK_FLAG_DIRECTORY, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -152,6 +152,7 @@ const NO_RECYCLE_BIN: &str = "이 드라이브에는 휴지통이 없어서 덮�
 const BIN_DISABLED: &str =
     "이 드라이브는 휴지통을 쓰지 않도록 설정돼 있어서 덮어쓰지 않았어요 (덮어쓰면 원래 항목을 되돌릴 수 없어요)";
 const BIN_TOO_SMALL: &str = "원래 항목이 휴지통보다 커서 덮어쓰지 않았어요. 휴지통 속성에서 최대 크기를 늘리면 덮어쓸 수 있어요";
+const NOT_NAMED: &str = "원래 항목은 휴지통에 있는데 새 파일에 그 이름을 넣지 못했어요. 다 된 사본은 여기 남겨 뒀어요";
 const NOT_RECYCLED: &str = "원래 항목을 휴지통으로 옮기지 못해서 덮어쓰지 않았어요";
 const HOLDS_SOURCE: &str = "원본이 들어 있는 폴더라서 덮어쓰지 않았어요";
 const KIND_DIFFERS: &str = "이미 있는 항목과 종류(파일, 폴더, 링크)가 달라서 덮어쓰지 않았어요";
@@ -690,13 +691,44 @@ struct Within<'a> {
     entry: &'a File,
 }
 
+/// What `put` finds at the target.
+enum Spot {
+    /// Nothing: the name is free.
+    Free,
+    /// Nothing: what was there is in the Recycle Bin, and the source is open
+    /// for its rename (`open_to_rename`).
+    Ready(File),
+    /// The folder to merge into.
+    Merge,
+    /// The file to overwrite, still in place (`take_place`).
+    Over,
+}
+
 enum Copied {
     Done,
     /// The name got taken meanwhile; nothing is left of the copy.
     Taken,
     Cancelled,
-    /// Why, in Korean; nothing is left of the copy.
+    /// Why, in Korean; nothing is left of the copy, but for one it says the
+    /// place of (`Unnamed::Kept`).
     Failed(String),
+}
+
+/// Why a whole copy did not get its name.
+enum Unnamed {
+    /// Something else has it.
+    Taken,
+    /// Why, in Korean.
+    Failed(String),
+    /// What it was to overwrite is in the bin already: the copy is to stay
+    /// under its partial name. Why and where, in Korean.
+    Kept(String),
+}
+
+impl From<io::Error> for Unnamed {
+    fn from(e: io::Error) -> Unnamed {
+        if e.kind() == io::ErrorKind::AlreadyExists { Unnamed::Taken } else { Unnamed::Failed(reason(&e)) }
+    }
 }
 
 /// Bytes per second, smoothed over the last few seconds.
@@ -867,8 +899,7 @@ impl Run {
         let kind = kind_of(meta);
         // A name that gets taken between the look and the copy is asked about again.
         for _ in 0..3 {
-            let mut merge = false;
-            let mut opened = None;
+            let mut spot = Spot::Free;
             if let Ok(existing) = std::fs::symlink_metadata(win::verbatim(&target)) {
                 let choice = if same_place(src, &target) {
                     // Pasted where it already is: a copy takes the next free
@@ -890,20 +921,24 @@ impl Run {
                     // way round), and a real folder never goes to the bin to make room for a link.
                     Choice::Overwrite if kind != kind_of(&existing) => return self.give_up(src, meta, KIND_DIFFERS.into()),
                     // Folder onto folder: the contents go in, each name asked about on its own.
-                    Choice::Overwrite if kind == Kind::Dir => merge = true,
+                    Choice::Overwrite if kind == Kind::Dir => spot = Spot::Merge,
+                    // A file to be copied: what is there makes room once the copy is whole
+                    // (`take_place`). Whether the bin takes it is known now, not after a long copy.
+                    Choice::Overwrite if kind == Kind::File && (self.deep || !self.is_move) => {
+                        if let Err(why) = recyclable(src, &target, &existing) {
+                            return self.give_up(src, meta, why);
+                        }
+                        spot = Spot::Over;
+                    }
                     Choice::Overwrite => {
                         // What is there makes room only for what can go there: one a program has
                         // open, or that may not be moved, would leave the name to nobody. Opened
                         // for its rename from here on, so nothing gets in the way of that later.
                         if self.is_move && !self.deep {
                             match open_to_rename(src, within) {
-                                Ok(file) => opened = Some(file),
+                                Ok(file) => spot = Spot::Ready(file),
                                 Err(e) => return self.give_up(src, meta, reason(&e)),
                             }
-                        } else if kind == Kind::File
-                            && let Err(e) = open_to_read(src, within)
-                        {
-                            return self.give_up(src, meta, reason(&e));
                         }
                         if let Err(why) = recycle(src, &target, &existing, self.settings.bin) {
                             return self.give_up(src, meta, why);
@@ -912,7 +947,7 @@ impl Run {
                     Choice::Cancel => return Err(Stop),
                 }
             }
-            if let Some(complete) = self.put(src, meta, &target, merge, within, opened)? {
+            if let Some(complete) = self.put(src, meta, &target, spot, within)? {
                 return Ok(complete);
             }
         }
@@ -946,18 +981,18 @@ impl Run {
         Ok(())
     }
 
-    /// Puts `src` at `target`, which is free (or the folder to merge into).
-    /// None when the name got taken meanwhile. `within`: `src` as opened in
-    /// its held folder (`transfer`). `opened`: `src` where it is open for its
-    /// rename already.
-    fn put(&mut self, src: &Path, meta: &Metadata, target: &Path, merge: bool, within: Option<Within>, opened: Option<File>) -> Result<Option<bool>, Stop> {
+    /// Puts `src` at `target`, where `spot` is what it finds. None when the
+    /// name got taken meanwhile. `within`: `src` as opened in its held folder
+    /// (`transfer`).
+    fn put(&mut self, src: &Path, meta: &Metadata, target: &Path, spot: Spot, within: Option<Within>) -> Result<Option<bool>, Stop> {
+        let (merge, over) = (matches!(spot, Spot::Merge), matches!(spot, Spot::Over));
         if self.is_move && !self.deep && !merge {
             // The very entry its folder holds, through its handle, where there is one.
             // Closed again by the time it is copied after all.
-            let renamed = match (opened, within) {
-                (Some(file), _) => rename_open(&file, target),
-                (None, Some(_)) => open_to_rename(src, within).and_then(|file| rename_open(&file, target)),
-                (None, None) => rename_entry(src, target),
+            let renamed = match (spot, within) {
+                (Spot::Ready(file), _) => rename_open(&file, target),
+                (_, Some(_)) => open_to_rename(src, within).and_then(|file| rename_open(&file, target)),
+                (_, None) => rename_entry(src, target),
             };
             match renamed {
                 Ok(()) => {
@@ -975,7 +1010,7 @@ impl Run {
                     self.info.total_bytes += bytes - file_len(meta);
                     self.info.total_items += items - 1;
                     self.deep = true;
-                    let put = self.put(src, meta, target, merge, within, None);
+                    let put = self.put(src, meta, target, Spot::Free, within);
                     self.deep = false;
                     return put;
                 }
@@ -986,14 +1021,15 @@ impl Run {
             }
         }
         match kind_of(meta) {
-            Kind::File => self.put_file(src, meta, target, within.map(|w| w.entry)),
+            Kind::File => self.put_file(src, meta, target, over, within.map(|w| w.entry)),
             Kind::Link { dir } => self.put_link(src, target, dir, within.map(|w| w.entry)),
             Kind::Dir => self.put_dir(src, meta, target, merge, within),
         }
     }
 
-    /// `entry`: `src` as opened in its held folder (`Within`), where it is.
-    fn put_file(&mut self, src: &Path, meta: &Metadata, target: &Path, entry: Option<&File>) -> Result<Option<bool>, Stop> {
+    /// `over`: `target` is overwritten (`Spot::Over`). `entry`: `src` as
+    /// opened in its held folder (`Within`), where it is.
+    fn put_file(&mut self, src: &Path, meta: &Metadata, target: &Path, over: bool, entry: Option<&File>) -> Result<Option<bool>, Stop> {
         // Which file it is, where that can be told from its folder: what is copied must be that very file.
         let expect = entry.and_then(dups::facts).and_then(|f| f.key);
         // Its size and modified time, for a move. Opened, not listed: a listing's can lag behind for a file still being written.
@@ -1002,7 +1038,7 @@ impl Run {
             None => std::fs::symlink_metadata(win::verbatim(src)).ok().map(|m| (m.len(), m.last_write_time())),
         };
         let before = if self.is_move { look() } else { None };
-        match self.copy_file(src, meta, target, expect) {
+        match self.copy_file(src, meta, target, over, expect) {
             Copied::Done => {}
             Copied::Taken => return Ok(None),
             Copied::Cancelled => return Err(Stop),
@@ -1197,12 +1233,13 @@ impl Run {
     /// failure. With `expect` (which file `src` is, as its folder holds it),
     /// the file CopyFileEx opened must be that one before anything of it is
     /// written (`copy_progress`): a path that leads elsewhere now is not
-    /// copied from.
-    fn copy_file(&mut self, src: &Path, meta: &Metadata, target: &Path, expect: Option<dups::FileKey>) -> Copied {
+    /// copied from. `over`: the file at `target` goes to the Recycle Bin, once
+    /// the copy is whole (`take_place`).
+    fn copy_file(&mut self, src: &Path, meta: &Metadata, target: &Path, over: bool, expect: Option<dups::FileKey>) -> Copied {
         let len = meta.len();
         let base = self.info.done_bytes;
         // Taken since it was looked at: asked about again, before anything is written.
-        if std::fs::symlink_metadata(win::verbatim(target)).is_ok() {
+        if !over && std::fs::symlink_metadata(win::verbatim(target)).is_ok() {
             return Copied::Taken;
         }
         let from = win::wide_path(src);
@@ -1214,12 +1251,12 @@ impl Run {
                 CopyFileExW(from.as_ptr(), p.partial.as_ptr(), Some(copy_progress), (&raw mut p).cast(), null_mut(), COPY_FLAGS)
             } != 0;
             let err = io::Error::last_os_error();
-            let (started, other, checked, wide) = (p.started, p.other, p.checked, p.partial);
+            let (started, other, checked) = (p.started, p.other, p.checked);
             // Not seen by the callback (it is called for each stream, an empty one too, so this
             // is the odd case): asked of its path at least, before the copy gets the name.
             let unseen = ok && expect.is_some() && !checked && key_at(src) != expect;
             if ok && !unseen {
-                return self.name_copy(&partial, &wide, meta, target, base);
+                return self.name_copy(src, meta, &partial, target, over, base);
             }
             // Once started, the partial file is our own unfinished copy: the
             // copy only begins on a name that was free.
@@ -1248,31 +1285,31 @@ impl Run {
     }
 
     /// Gives the whole copy at `partial` the source's attributes (hidden only
-    /// if that is) and its real name, never over anything. Removes it when
-    /// that cannot be done.
-    fn name_copy(&mut self, partial: &Path, wide: &[u16], meta: &Metadata, target: &Path, base: u64) -> Copied {
+    /// if that is) and its real name, never over anything: with `over`, what
+    /// is there goes to the bin first (`take_place`). Removes it when that
+    /// cannot be done.
+    fn name_copy(&mut self, src: &Path, meta: &Metadata, partial: &Path, target: &Path, over: bool, base: u64) -> Copied {
+        let wide = win::wide_path(partial);
         let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
         let want = (attrs & SETTABLE & !FILE_ATTRIBUTE_HIDDEN) | (meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN);
         if attrs != INVALID_FILE_ATTRIBUTES && attrs & SETTABLE != want {
             unsafe { SetFileAttributesW(wide.as_ptr(), if want == 0 { FILE_ATTRIBUTE_NORMAL } else { want }) };
         }
-        let to = win::wide_path(target);
-        if unsafe { MoveFileExW(wide.as_ptr(), to.as_ptr(), 0) } == 0 {
-            let e = io::Error::last_os_error();
+        let named = if over { take_place(src, partial, target, self.settings.bin) } else { rename_entry(partial, target).map_err(Unnamed::from) };
+        if !matches!(named, Ok(()) | Err(Unnamed::Kept(_))) {
             remove_partial(partial);
-            if e.kind() == io::ErrorKind::AlreadyExists {
-                self.info.done_bytes = base;
-                return Copied::Taken;
-            }
-            self.info.done_bytes = base + meta.len();
-            self.info.done_items += 1;
-            self.tick();
-            return Copied::Failed(reason(&e));
+        }
+        if matches!(named, Err(Unnamed::Taken)) {
+            self.info.done_bytes = base;
+            return Copied::Taken;
         }
         self.info.done_bytes = base + meta.len();
         self.info.done_items += 1;
         self.tick();
-        Copied::Done
+        match named {
+            Err(Unnamed::Failed(why) | Unnamed::Kept(why)) => Copied::Failed(why),
+            _ => Copied::Done,
+        }
     }
 
     /// Asks the user (or uses the answer given for all) what to do about
@@ -1468,10 +1505,38 @@ unsafe extern "system" fn copy_progress(
     if run.cancel.load(Ordering::SeqCst) { PROGRESS_CANCEL } else { PROGRESS_CONTINUE }
 }
 
+/// Gives the whole copy of `src` at `partial` the name `target`, and sends the
+/// file that has it to the Recycle Bin (`bin`, `Settings::bin`) right before:
+/// a copy that is cut short leaves it alone.
+fn take_place(src: &Path, partial: &Path, target: &Path, bin: fn(&Path) -> Result<(), String>) -> Result<(), Unnamed> {
+    // Open for its rename from here on (as `open_to_rename`): nothing that opens the new
+    // file, a virus scanner say, gets in the way of that once the name is free.
+    let copy = open_itself(partial, DELETE, false)?;
+    // It may have changed during a long copy. Gone: nothing to make room for.
+    let there = std::fs::symlink_metadata(win::verbatim(target)).ok();
+    if let Some(there) = &there {
+        // A folder or a link by now, which is not what was to be overwritten: asked about again.
+        if kind_of(there) != Kind::File {
+            return Err(Unnamed::Taken);
+        }
+        recycle(src, target, there, bin).map_err(Unnamed::Failed)?;
+    }
+    rename_open(&copy, target).map_err(|e| match Unnamed::from(e) {
+        Unnamed::Failed(why) if there.is_some() => Unnamed::Kept(format!("{NOT_NAMED}: {} ({why})", shown(partial))),
+        why => why,
+    })
+}
+
 /// Sends `target` to the Recycle Bin to make room for `src`, or says why it
-/// stays. Never deletes for good: the same checks as `trash_paths`. `bin` is
-/// `Settings::bin`.
+/// stays (`recyclable`). `bin` is `Settings::bin`.
 fn recycle(src: &Path, target: &Path, existing: &Metadata, bin: fn(&Path) -> Result<(), String>) -> Result<(), String> {
+    recyclable(src, target, existing)?;
+    bin(target).map_err(|why| format!("{NOT_RECYCLED}: {why}"))
+}
+
+/// Whether `target` may go to the Recycle Bin to make room for `src`, or why
+/// not. Never deleted for good: the same checks as `trash_paths`.
+fn recyclable(src: &Path, target: &Path, existing: &Metadata) -> Result<(), String> {
     // The shell would take `abc.` for `abc` and put that one in the bin.
     if !win::shell_can_name(target) {
         return Err(ODD_NAME.into());
@@ -1496,7 +1561,7 @@ fn recycle(src: &Path, target: &Path, existing: &Metadata, bin: fn(&Path) -> Res
             Binless::Unknown => NOT_RECYCLED.into(),
         });
     }
-    bin(target).map_err(|why| format!("{NOT_RECYCLED}: {why}"))
+    Ok(())
 }
 
 /// Why an item would not go to the Recycle Bin: Windows would delete it for
@@ -2560,6 +2625,125 @@ mod tests {
             assert_eq!(job.errors, [src.join("a.pst"), from.join("a.pst")].map(|p| (shown(&p), in_the_way.clone())), "{op}");
             assert_eq!((job.state.as_str(), job.done_items, job.done_bytes), ("done", job.total_items, job.total_bytes), "{op}");
         }
+    }
+
+    #[test]
+    fn an_overwrite_cut_short_leaves_what_was_there() {
+        use windows_sys::Win32::Storage::FileSystem::LockFile;
+        let data = content(16 << 20, 3);
+        for (op, settings) in [("copy", TEST), ("move", ACROSS)] {
+            for cancel in [true, false] {
+                let case = format!("{op}, {}", if cancel { "cancelled" } else { "unreadable" });
+                let t = Temp::new("overwrite-cut");
+                let (src, dst) = (t.dir("src"), t.dir("dst"));
+                let (from, to) = (src.join("big.bin"), dst.join("big.bin"));
+                fs::write(&from, &data).unwrap();
+                fs::write(&to, "old").unwrap();
+                // It opens, but its last part cannot be read.
+                let locked = File::open(&from).unwrap();
+                if !cancel {
+                    assert!(unsafe { LockFile(locked.as_raw_handle() as HANDLE, 15 << 20, 0, 1 << 20, 0) } != 0);
+                }
+                let (job, conflicts) = run_with(op, &[&from], &dst, &[("overwrite", false)], settings, cancel);
+                drop(locked);
+                assert_eq!((job.state.as_str(), conflicts.len()), (if cancel { "cancelled" } else { "failed" }, 1), "{case}");
+                // Nothing of the copy is left, and the bin was not asked to take anything.
+                assert_eq!((names(&dst), names(&t.0)), (vec!["big.bin".to_string()], vec!["dst".to_string(), "src".to_string()]), "{case}");
+                assert_eq!(fs::read_to_string(&to).unwrap(), "old", "{case}");
+                assert!(fs::read(&from).unwrap() == data, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_overwrite_bins_what_was_there_once_the_copy_is_whole() {
+        /// Takes nothing but what a whole copy waits next to.
+        fn once_whole(p: &Path) -> Result<(), String> {
+            let copy = fs::read_to_string(partial_name(p, 1).unwrap()).map_err(|e| e.to_string())?;
+            if copy == "new" { test_bin(p) } else { Err(copy) }
+        }
+        for (op, settings) in [("copy", TEST), ("move", ACROSS)] {
+            let t = Temp::new("overwrite-whole");
+            let (src, dst) = (t.dir("src"), t.dir("dst"));
+            let (from, to) = (src.join("a.txt"), dst.join("a.txt"));
+            fs::write(&from, "new").unwrap();
+            fs::write(&to, "old").unwrap();
+            // The bin says no: the copy goes, what was there stays.
+            let full = Settings { bin: |_| Err("가득 찼어요".into()), ..settings };
+            let (job, _) = run_with(op, &[&from], &dst, &[("overwrite", false)], full, false);
+            assert_eq!((job.state.as_str(), job.errors), ("failed", vec![(shown(&from), format!("{NOT_RECYCLED}: 가득 찼어요"))]), "{op}");
+            assert_eq!((names(&dst), fs::read_to_string(&to).unwrap()), (vec!["a.txt".to_string()], "old".to_string()), "{op}");
+            let (job, _) = run_with(op, &[&from], &dst, &[("overwrite", false)], Settings { bin: once_whole, ..settings }, false);
+            assert_eq!((job.state.as_str(), job.errors), ("done", vec![]), "{op}");
+            assert_eq!((names(&dst), fs::read_to_string(&to).unwrap()), (vec!["a.txt".to_string()], "new".to_string()), "{op}");
+            assert_eq!(fs::read_to_string(t.0.join("bin").join("dst a.txt")).unwrap(), "old", "{op}");
+            assert_eq!(from.exists(), op == "copy");
+        }
+    }
+
+    #[test]
+    fn an_overwrite_the_bin_cannot_take_is_known_before_the_copy() {
+        let t = Temp::new("overwrite-odd");
+        let (src, dst) = (t.dir("src"), t.dir("dst"));
+        // Windows would take another file for this one (`shell_can_name`).
+        for (dir, text) in [(&src, "new"), (&dst, "old")] {
+            fs::write(win::verbatim(&dir.join("abc.")), text).unwrap();
+        }
+        let (at, seen) = (dst.clone(), Arc::new(Mutex::new(Vec::new())));
+        let all = seen.clone();
+        let hook = move |_: &JobInfo| all.lock().unwrap().extend(names(&at));
+        let sink = Sink { answers: Mutex::new(VecDeque::from([("overwrite", false)])), on_progress: Some(Arc::new(hook)), ..Sink::default() };
+        let job = wait(start("copy", vec![shown(&src.join("abc."))], shown(&dst), sink, TEST).unwrap());
+        assert_eq!(job.errors, [(shown(&src.join("abc.")), ODD_NAME.to_string())]);
+        assert!(seen.lock().unwrap().iter().all(|n| n == "abc."));
+        assert_eq!(fs::read_to_string(win::verbatim(&dst.join("abc."))).unwrap(), "old");
+    }
+
+    #[test]
+    fn a_copy_that_cannot_have_the_name_it_made_room_for_is_kept() {
+        /// Once it took `p`, nothing new gets into the folder.
+        fn then_shut(p: &Path) -> Result<(), String> {
+            test_bin(p)?;
+            put_sddl(p.parent().unwrap(), "D:P(D;;0x2;;;WD)(A;OICI;FA;;;WD)");
+            Ok(())
+        }
+        for (op, settings) in [("copy", TEST), ("move", ACROSS)] {
+            let t = Temp::new("overwrite-shut");
+            let (src, dst) = (t.dir("src"), t.dir("dst"));
+            let (from, to) = (src.join("a.txt"), dst.join("a.txt"));
+            fs::write(&from, "new").unwrap();
+            fs::write(&to, "old").unwrap();
+            let (job, _) = run_with(op, &[&from], &dst, &[("overwrite", false)], Settings { bin: then_shut, ..settings }, false);
+            let copy = partial_name(&to, 1).unwrap();
+            assert_eq!((job.state.as_str(), job.errors.len()), ("failed", 1), "{op}");
+            assert!(job.errors[0].1.contains(&shown(&copy)), "{op}: {}", job.errors[0].1);
+            assert_eq!((names(&dst), fs::read_to_string(&copy).unwrap()), (vec![".a.txt.ff-partial".to_string()], "new".to_string()), "{op}");
+            assert_eq!(fs::read_to_string(&from).unwrap(), "new", "{op}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_took_the_name_meanwhile_is_not_overwritten() {
+        let t = Temp::new("overwrite-swapped");
+        let (src, dst) = (t.dir("src"), t.dir("dst"));
+        let (from, to) = (src.join("big.bin"), dst.join("big.bin"));
+        fs::write(&from, content(16 << 20, 5)).unwrap();
+        fs::write(&to, "old").unwrap();
+        let (at, inside) = (to.clone(), to.join("keep.txt"));
+        let hook = move |job: &JobInfo| {
+            if job.done_bytes > 0 && !at.is_dir() {
+                let _ = fs::remove_file(&at);
+                fs::create_dir(&at).unwrap();
+                fs::write(at.join("keep.txt"), "keep").unwrap();
+            }
+        };
+        let conflicts = Arc::new(Mutex::new(Vec::new()));
+        let answers = Mutex::new(VecDeque::from([("overwrite", true), ("overwrite", false)]));
+        let sink = Sink { answers, conflicts: conflicts.clone(), on_progress: Some(Arc::new(hook)), ..Sink::default() };
+        let job = wait(start("copy", vec![shown(&from)], shown(&dst), sink, TEST).unwrap());
+        assert_eq!((job.errors, conflicts.lock().unwrap().len()), (vec![(shown(&from), KIND_DIFFERS.to_string())], 2));
+        assert_eq!((names(&dst), fs::read_to_string(inside).unwrap()), (vec!["big.bin".to_string()], "keep".to_string()));
+        assert_eq!((job.done_items, job.done_bytes), (job.total_items, job.total_bytes));
     }
 
     #[test]
@@ -7707,15 +7891,6 @@ fn create_hard_link(link: &Path, existing: &File) -> io::Result<()> {
     }
     let same = unsafe { File::from_raw_handle(h as RawHandle) };
     set_name(&same, &name, FILE_LINK_INFORMATION)
-}
-
-/// Opens the file `src` (with `within`, in its held folder) to read what is in
-/// it: whether a copy of it can be made at all.
-fn open_to_read(src: &Path, within: Option<Within>) -> io::Result<File> {
-    match (within, src.file_name()) {
-        (Some(w), Some(name)) => open_child(w.folder, name, FILE_READ_DATA, false),
-        _ => open_itself(src, FILE_READ_DATA, false),
-    }
 }
 
 /// Opens the entry `src` with DELETE, to be moved on its volume
