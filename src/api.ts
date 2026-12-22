@@ -132,6 +132,12 @@ export interface JobInfo {
   done_bytes: number;
   total_items: number;
   done_items: number;
+  /**
+   * Of `done_bytes` and `done_items`, what was left as it was without an error (skipped over a taken
+   * name, or moved to where it already is). Left out by older backends.
+   */
+  skipped_bytes?: number;
+  skipped_items?: number;
   current: string | null;
   speed_bps: number;
   errors: [string, string][];

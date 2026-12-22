@@ -184,6 +184,10 @@ pub struct JobInfo {
     pub done_bytes: u64,
     pub total_items: u64,
     pub done_items: u64,
+    /// Of `done_bytes` and `done_items`, what was left as it was without an
+    /// error: skipped over a taken name, or moved to where it already is.
+    pub skipped_bytes: u64,
+    pub skipped_items: u64,
     /// Path being copied right now.
     pub current: Option<String>,
     pub speed_bps: u64,
@@ -555,6 +559,8 @@ fn new_job(op: &str, is_move: bool, sources: Vec<PathBuf>, dest: String, events:
         done_bytes: 0,
         total_items: 0,
         done_items: 0,
+        skipped_bytes: 0,
+        skipped_items: 0,
         current: None,
         speed_bps: 0,
         errors: Vec::new(),
@@ -866,20 +872,14 @@ impl Run {
                     // Pasted where it already is: a copy takes the next free
                     // name, a move has nothing to do.
                     if self.is_move {
-                        self.handled += 1;
-                        self.pass_over(src, meta)?;
-                        return Ok(false);
+                        return self.skip(src, meta);
                     }
                     Choice::Rename
                 } else {
                     self.ask(src, meta, &target, &existing)?
                 };
                 match choice {
-                    Choice::Skip => {
-                        self.handled += 1;
-                        self.pass_over(src, meta)?;
-                        return Ok(false);
-                    }
+                    Choice::Skip => return self.skip(src, meta),
                     Choice::Rename => match free_name(&target, kind.is_dir()) {
                         Some(free) => target = free,
                         None => return self.give_up(src, meta, NO_FREE_NAME.into()),
@@ -902,6 +902,16 @@ impl Run {
             }
         }
         self.give_up(src, meta, NAME_TAKEN.into())
+    }
+
+    /// Leaves `src` as it is, which is no error, and counts it as skipped.
+    fn skip(&mut self, src: &Path, meta: &Metadata) -> Result<bool, Stop> {
+        self.handled += 1;
+        let (bytes, items) = (self.info.done_bytes, self.info.done_items);
+        self.pass_over(src, meta)?;
+        self.info.skipped_bytes += self.info.done_bytes - bytes;
+        self.info.skipped_items += self.info.done_items - items;
+        Ok(false)
     }
 
     /// Records why `src` was not transferred and counts it as dealt with.
@@ -2225,6 +2235,7 @@ mod tests {
         // A move to where it already is does nothing, quietly.
         let (job, _) = run("move", &[&src.join("a.txt")], &src, &[]);
         assert_eq!((job.state.as_str(), job.errors.len()), ("done", 0));
+        assert_eq!((job.done_items, job.skipped_items), (1, 1));
         assert_eq!(fs::read_to_string(src.join("a.txt")).unwrap(), "a");
     }
 
@@ -2297,6 +2308,7 @@ mod tests {
         let (job, conflicts) = run("copy", &all, &dst, &[("skip", true)]);
         assert_eq!(job.state, "done", "{:?}", job.errors);
         assert_eq!(conflicts.len(), 1);
+        assert_eq!((job.done_items, job.skipped_items, job.done_bytes, job.skipped_bytes), (3, 2, 15, 10));
         let c = &conflicts[0];
         assert_eq!((c.source.as_str(), c.target.as_str()), (&*all[0].to_string_lossy(), &*dst.join("a.txt").to_string_lossy()));
         assert_eq!((c.is_dir, c.source_size, c.target_size), (false, 5, 5));

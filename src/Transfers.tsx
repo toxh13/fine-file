@@ -167,6 +167,18 @@ function announceUnlink(j: JobInfo, toast: Toast) {
   }
 }
 
+/** What a job that ended copied or moved, and what it skipped: "3개 항목 · 1.2 MB · 2개 건너뜀". */
+function carried(j: JobInfo): string {
+  const skipped = j.skipped_items ?? 0;
+  const items = Math.max(0, j.done_items - skipped);
+  const parts: string[] = [];
+  if (items > 0 || skipped === 0) {
+    parts.push(`${items.toLocaleString()}개 항목`, formatSize(Math.max(0, j.done_bytes - (j.skipped_bytes ?? 0))));
+  }
+  if (skipped > 0) parts.push(`${skipped.toLocaleString()}개 건너뜀`);
+  return parts.join(" · ");
+}
+
 /** One toast when a job ends; a cancel is the user's own doing and needs none. */
 function announce(j: JobInfo, toast: Toast) {
   if (j.op === "link") return announceLink(j, toast);
@@ -174,7 +186,7 @@ function announce(j: JobInfo, toast: Toast) {
   const op = OP_LABEL[j.op];
   const errors = errorCount(j);
   if (j.state === "done" && errors === 0) {
-    toast(`${op} 완료: ${j.done_items.toLocaleString()}개 항목 · ${formatSize(j.done_bytes)}`);
+    toast(`${op} 완료: ${carried(j)}`);
   } else if (untidy(j)) {
     toast(untidyText(j), "error");
   } else if (j.state === "done") {
@@ -449,7 +461,7 @@ function JobRow({ j, cancelling, errorsOpen, lost, onLostAnswer, onCancel, onDis
   } else if (j.state === "done" && j.op === "unlink") {
     meta = `파일 ${unlinked(j).toLocaleString()}개를 따로 만듦`;
   } else if (j.state === "done") {
-    meta = `${j.done_items.toLocaleString()}개 항목 · ${formatSize(j.done_bytes)}`;
+    meta = carried(j);
   } else if (j.op === "link" && (j.freed_bytes ?? 0) > 0) {
     // Cancelled (or stopped) part way: the copies merged until then are in the Recycle Bin already.
     meta = `${items}에서 멈췄어요 · ${linkFreed(j)}`;
