@@ -629,9 +629,9 @@ impl Index {
     }
 
     /// Case-insensitive search. Space-separated terms must all appear in the name;
-    /// `*` and `?` act as wildcards within a term.
+    /// `*` and `?` act as wildcards within a term; quotes keep words together as one term.
     pub fn search(&self, query: &str, under: Option<u32>, limit: usize) -> (usize, Vec<EntryInfo>) {
-        let terms: Vec<Term> = query.split_whitespace().map(|t| Term::new(&search_term(t))).collect();
+        let terms: Vec<Term> = query_words(query).iter().map(|t| Term::new(&search_term(t))).collect();
         if terms.is_empty() {
             return (0, Vec::new());
         }
@@ -1293,6 +1293,24 @@ fn compose(name: &str) -> Option<String> {
     Some(icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(name).into_owned())
 }
 
+/// Splits a query at whitespace outside quotes. A `"` turns quoting on or off
+/// and is not kept; a quote still open at the end counts as closed.
+fn query_words(query: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut quoted = false;
+    for c in query.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if c.is_whitespace() && !quoted {
+            words.push(String::new());
+        } else if let Some(word) = words.last_mut() {
+            word.push(c);
+        }
+    }
+    words.retain(|w| !w.is_empty());
+    words
+}
+
 /// A typed word as `search` and `gather` look for it: lower case, composed.
 fn search_term(typed: &str) -> String {
     compose(typed).map_or_else(|| fold(typed), |c| fold(&c))
@@ -1451,6 +1469,35 @@ mod tests {
         assert_eq!(ix.search("no tes", None, 10).0, 1);
         let users = ix.find("C:\\Users").unwrap();
         assert_eq!(ix.search("s", Some(users), 10).0, 2);
+    }
+
+    #[test]
+    fn quotes_keep_words_together() {
+        let w = |q: &str| query_words(q);
+        assert_eq!(w("새 폴더"), ["새", "폴더"]);
+        assert_eq!(w("\"새 폴더\""), ["새 폴더"]);
+        assert_eq!(w("2026 \"새 폴더\" txt"), ["2026", "새 폴더", "txt"]);
+        assert_eq!(w("\"새 폴"), ["새 폴"]); // still typing: no closing quote yet
+        assert_eq!(w("a\"b c\"d"), ["ab cd"]);
+        assert_eq!(w("\"\" a"), ["a"]);
+        assert!(w("\"").is_empty());
+        assert!(w("  ").is_empty());
+    }
+
+    #[test]
+    fn search_with_a_quoted_phrase() {
+        let raw = vec![
+            entry(5, 5, ".", true, 0),
+            entry(10, 5, "새 폴더 1.txt", false, 1),
+            entry(11, 5, "폴더 새.txt", false, 1),
+            entry(12, 5, "새폴더.txt", false, 1),
+        ];
+        let ix = Index::build("C:", "test", 0, raw, 5);
+        let names = |q: &str| ix.search(q, None, 10).1.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(ix.search("새 폴더", None, 10).0, 3);
+        assert_eq!(names("\"새 폴더\""), ["새 폴더 1.txt"]);
+        // Wildcards still work inside quotes.
+        assert_eq!(names("\"*폴더 1.txt\""), ["새 폴더 1.txt"]);
     }
 
     /// macOS writes names decomposed: 보 as ᄇ + ᅩ, é as e and an accent.

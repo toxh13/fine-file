@@ -699,7 +699,7 @@ fine-file의 저장된 스캔 결과로 답해요.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "찾을 이름 (예: \"*.iso\", \"보고서 2026\")" },
+                    "query": { "type": "string", "description": "찾을 이름 (예: \"*.iso\", \"보고서 2026\"). 따옴표로 묶은 말은 띄어쓰기까지 그대로 찾아요" },
                     "under": path("이 폴더 아래에서만 찾기 (전체 경로). 없으면 스캔한 모든 드라이브에서 찾아요"),
                     "limit": count("결과 수", 50, 500),
                 },
