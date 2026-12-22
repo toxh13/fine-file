@@ -2592,9 +2592,11 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     ? jevEmpty(jevRes.found, jevLow ? 0 : jevHidden)
     : searching
       ? "검색 결과가 없어요"
-      : fresh || loadError
-        ? "빈 폴더예요"
-        : "불러오는 중…";
+      : loadError
+        ? "폴더를 열 수 없어요"
+        : fresh
+          ? "빈 폴더예요"
+          : "불러오는 중…";
   const denied = !searching && !readOnly && loadError !== null && isDenied(loadError);
   // Refused, and somewhere the admin session can read (not a network place).
   const elevatable = denied && adminCanRead(path, p.drives);
