@@ -366,6 +366,12 @@ input {
   cursor: text;
 }
 
+/* Room to click for typing a path, however long the folder's name is. */
+.crumbs::after {
+  content: "";
+  flex: 1 0 32px;
+}
+
 .crumb-wrap {
   flex: none;
   display: inline-flex;
