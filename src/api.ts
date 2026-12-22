@@ -592,8 +592,11 @@ export const ai = {
   test: (provider: string) => invoke<string>("ai_test", { provider }),
   preview: (task: "explain" | "structure" | "rename", path: string) =>
     invoke<AiPayloadPreview>("ai_preview", { task, path }),
-  explain: (path: string) => invoke<string>("ai_explain", { path }),
-  plan: (kind: "structure" | "rename", path: string) => invoke<Plan>("ai_plan", { kind, path }),
+  /** `run`: a new id for this request, for `stop` (a plan without one cannot be stopped). */
+  explain: (path: string, run: string) => invoke<string>("ai_explain", { path, run }),
+  plan: (kind: "structure" | "rename", path: string, run?: string) => invoke<Plan>("ai_plan", { kind, path, run }),
+  /** Stops an explanation or a plan being waited for: it then rejects, unless its answer came first. */
+  stop: (run: string) => invoke<void>("ai_stop", { run }),
   /** 위험도 from the judge the settings name (jev, or a local model since v0.10). The name stays. */
   jevRisk: (paths: string[]) => invoke<Risk[]>("jev_risk", { paths }),
   /**

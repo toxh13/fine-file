@@ -61,6 +61,10 @@ interface Busy {
   stage: "preview" | "check" | "send";
   /** "컴퓨터 전체": the drive it is on now. */
   at?: string;
+  /** An AI request waiting for its answer: its id, for `ai.stop`. */
+  run?: string;
+  /** "멈추기" was pressed. */
+  stopping?: boolean;
 }
 
 /** What would go ("보내기 전에 미리 보기"). `changed`: made again on "보내기", it was not what had been shown (shown again, nothing sent). */
@@ -74,6 +78,8 @@ interface SendPreview {
 interface Memo {
   answer: string | null;
   error: { where: "ai" | "rules"; text: string } | null;
+  /** The last AI request was stopped before its answer came. */
+  stopped: boolean;
   preview: SendPreview | null;
   /**
    * The last plan made for it, from the AI or the rules. It opens by itself only while the pane still
@@ -88,7 +94,7 @@ interface Memo {
   ruleKind: RuleKind | null;
 }
 
-const NO_MEMO: Memo = { answer: null, error: null, preview: null, made: null, runs: null, nothing: null, ruleKind: null };
+const NO_MEMO: Memo = { answer: null, error: null, stopped: false, preview: null, made: null, runs: null, nothing: null, ruleKind: null };
 
 const AI_ACTIONS: { id: AiTask; label: string; desc: string }[] = [
   { id: "explain", label: "이 폴더 설명", desc: "무엇이 든 폴더인지, 어디가 큰지 설명해 줘요" },
@@ -255,6 +261,8 @@ export interface Helper {
   ask: (t: HelperTarget, task: AiTask) => void;
   confirmSend: (t: HelperTarget, shown: SendPreview) => void;
   dropPreview: (t: HelperTarget) => void;
+  /** "멈추기": stops the AI request waiting for its answer. */
+  stop: () => void;
   /** "정리할 곳", as chosen (remembered on this PC); see liveScope for the one used now. */
   scope: ScopeId;
   setScope: (id: ScopeId) => void;
@@ -372,19 +380,29 @@ export function useHelper(
   /** Sends `task` about `t` (its preview, when one was shown, agreed to). The caller holds the turn and ends it. */
   const send = async (t: HelperTarget, task: AiTask) => {
     const key = pathKey(t.path);
-    patch(key, { preview: null, error: null });
-    begin(t, task, "send");
+    patch(key, { preview: null, error: null, stopped: false });
+    const run = crypto.randomUUID();
+    start({ key, name: t.name, id: task, stage: "send", run });
     try {
       if (task === "explain") {
-        patch(key, { answer: await ai.explain(t.path) });
+        patch(key, { answer: await ai.explain(t.path, run) });
       } else {
-        const plan = await ai.plan(task, t.path);
+        const plan = await ai.plan(task, t.path, run);
         patch(key, { made: { id: plan.id, label: labelOf(task), where: "ai" } });
         if (alive.current) planRef.current(plan.id, t, "here");
       }
     } catch (err) {
-      patch(key, { error: { where: "ai", text: `${task === "explain" ? "설명을" : "계획을"} 받지 못했어요: ${errText(err)}` } });
+      if (busyRef.current?.stopping) patch(key, { stopped: true });
+      else patch(key, { error: { where: "ai", text: `${task === "explain" ? "설명을" : "계획을"} 받지 못했어요: ${errText(err)}` } });
     }
+  };
+
+  /** Stops the AI request waiting for its answer, once; an answer that comes first is still shown. */
+  const stop = () => {
+    const b = busyRef.current;
+    if (!b?.run || b.stopping) return;
+    start({ ...b, stopping: true });
+    ai.stop(b.run).catch(() => {});
   };
 
   /**
@@ -395,7 +413,7 @@ export function useHelper(
   const ask = async (t: HelperTarget, task: AiTask) => {
     if (busyRef.current || !settings) return;
     const key = pathKey(t.path);
-    patch(key, { error: null, preview: null, made: null, ...(task === "explain" ? { answer: null } : {}) });
+    patch(key, { error: null, stopped: false, preview: null, made: null, ...(task === "explain" ? { answer: null } : {}) });
     begin(t, task, "preview");
     try {
       let now: Settings;
@@ -471,7 +489,7 @@ export function useHelper(
       // Moving to "another drive" means nothing for every drive at once (the buttons say so).
       if (kind === "relocate") return;
       const runs: RuleRun[] = [];
-      patch(key, { error: null, made: null, nothing: null, runs: [], ruleKind: kind });
+      patch(key, { error: null, stopped: false, made: null, nothing: null, runs: [], ruleKind: kind });
       try {
         for (const d of computerDrives(drives)) {
           if (!d.indexed) {
@@ -512,7 +530,7 @@ export function useHelper(
     }
     const at = s === "here" ? (t?.is_dir ? t.path : null) : s === "home" ? home : `${s.slice("drive:".length)}\\`;
     if (!at) return;
-    patch(key, { error: null, made: null, nothing: null, runs: null, ruleKind: kind });
+    patch(key, { error: null, stopped: false, made: null, nothing: null, runs: null, ruleKind: kind });
     start({ key, name, id: kind, stage: "send" });
     try {
       const r = await plans.rules(kind, at);
@@ -540,6 +558,7 @@ export function useHelper(
     ask: (t, task) => void ask(t, task),
     confirmSend: (t, shownNow) => void confirmSend(t, shownNow),
     dropPreview: (t) => patch(pathKey(t.path), { preview: null }),
+    stop,
     scope,
     setScope,
     home,
@@ -594,6 +613,12 @@ export function HelperPane(p: HelperPaneProps) {
       AI 설정 열기
     </button>
   );
+  // For the AI request waiting for its answer, wherever that is said.
+  const stopButton = h.busy?.run && (
+    <button type="button" className="btn small" disabled={h.busy.stopping} onClick={h.stop}>
+      {h.busy.stopping ? "멈추는 중…" : "멈추기"}
+    </button>
+  );
   const made = (of: Memo, where: "ai" | "rules") =>
     of.made?.where === where && (
       <p className="helper-made">
@@ -643,7 +668,8 @@ export function HelperPane(p: HelperPaneProps) {
               : other.id === "explain"
                 ? ` 끝나면 여기서도 물을 수 있어요. 그 답은 ${shown(other.name)}에 남아요.`
                 : " 끝나면 여기서도 물을 수 있어요. 받은 계획은 정리 계획 목록에 남아요."}
-          </span>
+          </span>{" "}
+          {stopButton}
         </div>
       )}
 
@@ -760,8 +786,14 @@ export function HelperPane(p: HelperPaneProps) {
             AI에게 묻는 중이에요. 몇십 초 걸릴 수 있어요. 다른 곳으로 가거나 옆 창을 닫아도 계속 묻고,{" "}
             {here.id === "explain"
               ? "답은 이 항목에 남아요."
-              : '받은 계획은 여기 그대로 있으면 바로 열리고, 아니면 여기의 "계획 열기"와 "정리 계획 목록"에 남아요.'}
+              : '받은 계획은 여기 그대로 있으면 바로 열리고, 아니면 여기의 "계획 열기"와 "정리 계획 목록"에 남아요.'}{" "}
+            {stopButton}
           </div>
+        )}
+        {m.stopped && (
+          <p className="v06-note" role="status">
+            멈췄어요. API로 이미 보낸 요청은 요금이 나올 수 있어요.
+          </p>
         )}
         {m.error?.where === "ai" && (
           <div className="v04-error">

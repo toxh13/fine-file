@@ -66,7 +66,7 @@ use std::fs;
 use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, LazyLock, Mutex};
+use std::sync::{mpsc, Arc, LazyLock, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -88,6 +88,7 @@ pub(crate) const EMPTY_ANSWER: &str = "AI의 답이 비어 있어요";
 const NOT_A_PLAN: &str = "AI의 답을 계획으로 읽을 수 없어요";
 const OLLAMA_TOO_LONG: &str = "Ollama: 보낼 내용이 이 모델이 한 번에 읽을 수 있는 양보다 길어요. 더 작은 폴더에서 하거나, 설정에서 더 긴 글을 읽는 모델을 골라 주세요";
 const BAD_OLLAMA_URL: &str = "Ollama 주소는 http:// 나 https:// 로 시작해야 해요 (예: http://localhost:11434)";
+const STOPPED: &str = "AI 요청을 멈췄어요";
 const JUDGE_OFF: &str = "AI 판정(위험도 배지)이 꺼져 있어요. 설정에서 켜 주세요";
 
 /// Longest answer, plan and request a model gets or gives.
@@ -1196,11 +1197,15 @@ fn retryable(e: &ureq::Error) -> bool {
 /// Sends until there is an answer to keep: 429 and 5xx (and a dropped
 /// connection) are tried again after 2, 4, 8 s (or the server's Retry-After,
 /// up to 30 s); any other 4xx is not. The body of a 2xx answer, or a Korean
-/// error, in which the request's `secrets` never show.
+/// error, in which the request's `secrets` never show. Once `stopped`, nothing
+/// is sent (again).
 fn exchange(label: &str, secrets: &[&str], send: &mut dyn FnMut() -> Result<Reply, ureq::Error>, sleep: &dyn Fn(Duration)) -> Result<String, String> {
     let mut wait = Duration::from_secs(2);
     let mut attempt = 0;
     loop {
+        if stopped() {
+            return Err(STOPPED.into());
+        }
         let again = attempt < RETRIES;
         match send() {
             Ok(r) if (200..300).contains(&r.status) => return Ok(r.body),
@@ -1243,7 +1248,7 @@ pub(crate) fn post_json_counted(label: &str, url: &str, headers: &[(&str, &str)]
             }
             reply(rq.send(&bytes[..]))
         },
-        &std::thread::sleep,
+        &pause,
     );
     let value = text.and_then(|t| serde_json::from_str(&t).map_err(|_| format!("{label}: 답을 읽을 수 없어요")));
     (value, sent)
@@ -1278,7 +1283,7 @@ pub(crate) fn post_json_strict(label: &str, url: &str, headers: &[(&str, &str)],
             }
             Ok(r)
         },
-        &std::thread::sleep,
+        &pause,
     );
     let text = sent.map_err(|message| Failed { status: last.0, body: std::mem::take(&mut last.1), message })?;
     serde_json::from_str(&text).map_err(|_| Failed { status: None, body: String::new(), message: format!("{label}: 답을 읽을 수 없어요") })
@@ -1318,7 +1323,7 @@ fn get_json_with(agent: ureq::Agent, label: &str, url: &str, headers: &[(&str, &
             }
             reply(rq.call())
         },
-        &std::thread::sleep,
+        &pause,
     )?;
     serde_json::from_str(&text).map_err(|_| format!("{label}: 답을 읽을 수 없어요"))
 }
@@ -1703,6 +1708,7 @@ pub(crate) fn run_cli_with(cli: &Cli, input: &str, dir: &Path) -> Result<CliOut,
 /// `run_cli_with` keeping at most `cap` bytes of each output. A watched run
 /// that writes more is ended with an error saying so (nothing it says after
 /// the cap could be seen by the watch); an unwatched one just stops being read.
+/// Once `stopped`, the run is ended.
 fn run_cli_capped(cli: &Cli, input: &str, dir: &Path, cap: u64) -> Result<CliOut, String> {
     use std::io::Write;
     use std::os::windows::process::CommandExt;
@@ -1776,6 +1782,10 @@ fn run_cli_capped(cli: &Cli, input: &str, dir: &Path, cap: u64) -> Result<CliOut
         // Done once it has ended and every line it wrote has been seen.
         if let (Some(s), false) = (status, reading) {
             return Ok(CliOut { code: s.code(), stdout: out, stderr: err });
+        }
+        if stopped() {
+            end_tree(&mut child, job.as_ref());
+            return Err(STOPPED.into());
         }
         // Also when it has ended but something it started still holds an output open.
         if start.elapsed() > cli.limit {
@@ -1962,6 +1972,93 @@ fn codex_cli_ask(s: &AiSettings, req: &Request) -> Result<String, String> {
         }
         _ => Err(cli_failed("Codex CLI", &out)),
     }
+}
+
+// ---- stopping a request ---------------------------------------------------------------------------
+
+/// The explanations and plans being made that can be stopped, by the id the UI gave each.
+static RUNS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = LazyLock::new(Mutex::default);
+
+thread_local! {
+    /// The stop of the request this thread works on (`stoppable`); None on every other thread.
+    static STOP: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the request this thread works on was stopped.
+fn stopped() -> bool {
+    STOP.with_borrow(|stop| stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)))
+}
+
+/// Sleeps for `time`, or until `stopped`.
+fn pause(time: Duration) {
+    let start = Instant::now();
+    while !stopped() {
+        let left = time.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(CLI_TICK));
+    }
+}
+
+/// One explanation or plan being made: in `RUNS` under its id (if it has one) until dropped.
+struct Run {
+    id: Option<String>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Run {
+    fn new(id: Option<String>) -> Run {
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(id) = &id {
+            RUNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.clone(), stop.clone());
+        }
+        Run { id, stop }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        if let Some(id) = &self.id {
+            RUNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
+        }
+    }
+}
+
+/// Runs `work` on a thread of its own and gives its answer, or `STOPPED` soon
+/// after `stop` is set, without waiting for the thread: a request already
+/// with a server cannot be taken back, and its answer goes nowhere. The
+/// thread sees the stop too (`stopped`): it ends its CLI and sends nothing
+/// more. An answer that is there when the stop is seen is kept.
+fn stoppable<T: Send + 'static>(stop: Arc<AtomicBool>, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    if stop.load(Ordering::Relaxed) {
+        return Err(STOPPED.into());
+    }
+    let (tx, rx) = mpsc::channel();
+    let seen = stop.clone();
+    std::thread::spawn(move || {
+        STOP.set(Some(seen));
+        let _ = tx.send(work());
+    });
+    loop {
+        match rx.recv_timeout(CLI_TICK) {
+            Ok(answer) => return answer,
+            Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Relaxed) => {
+                // It may have come between the wait's end and the look at `stop`.
+                return rx.try_recv().unwrap_or_else(|_| Err(STOPPED.into()));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            // The thread panicked.
+            Err(RecvTimeoutError::Disconnected) => return Err("AI에게 묻다가 문제가 생겼어요. 다시 해 주세요".into()),
+        }
+    }
+}
+
+/// `ask`, until `stop` is set.
+fn ask_until(stop: Arc<AtomicBool>, s: &AiSettings, req: Request) -> Result<String, String> {
+    let s = s.clone();
+    stoppable(stop, move || ask(&s, &req))
 }
 
 // ---- asking, by provider ------------------------------------------------------------------------
@@ -2479,12 +2576,13 @@ fn plan_summary(ai: &str, checked: &Checked) -> String {
     s.trim().to_string()
 }
 
-fn make_plan(s: &AiSettings, kind: &str, root: &str, shared: Option<crate::Shared>) -> Result<Plan, String> {
+/// Asks for a plan and saves it. Stopped while it asks, there is no answer and nothing is saved.
+fn make_plan(s: &AiSettings, kind: &str, root: &str, shared: Option<crate::Shared>, stop: Arc<AtomicBool>) -> Result<Plan, String> {
     plan_root_ok(root)?;
     let summary = summary_for(shared.as_ref(), root)?;
     let req = request_for(kind, &summary)?;
     previewed(s, &req)?;
-    let answer = parse_json_reply(&ask(s, &req)?)?;
+    let answer = parse_json_reply(&ask_until(stop, s, req)?)?;
     let plan = plan_from(s, kind, root, &answer, shared.as_ref())?;
     plans::store::save(&plan).map_err(|e| format!("계획을 저장하지 못했어요: {e}"))?;
     // The store checks it once more and may mark steps; the UI gets the plan as stored.
@@ -2832,9 +2930,10 @@ pub async fn ai_preview(task: String, path: String, state: tauri::State<'_, crat
     .await?
 }
 
-/// What this folder is, in Korean (from metadata only).
+/// What this folder is, in Korean (from metadata only). `run`: an id of the UI's, for `ai_stop`.
 #[tauri::command]
-pub async fn ai_explain(path: String, state: tauri::State<'_, crate::AppState>) -> Result<String, String> {
+pub async fn ai_explain(path: String, run: Option<String>, state: tauri::State<'_, crate::AppState>) -> Result<String, String> {
+    let run = Run::new(run);
     let s = settings();
     if s.provider == "off" {
         return Err(AI_OFF.into());
@@ -2844,14 +2943,16 @@ pub async fn ai_explain(path: String, state: tauri::State<'_, crate::AppState>) 
     crate::blocking(move || {
         let req = request_for("explain", &summary_for(shared.as_ref(), &path)?)?;
         previewed(&s, &req)?;
-        Ok(clean_answer(&ask(&s, &req)?))
+        Ok(clean_answer(&ask_until(run.stop.clone(), &s, req)?))
     })
     .await?
 }
 
 /// An AI-made draft plan for `path`: kind "structure" | "rename" (saved, not run).
+/// `run`: an id of the UI's, for `ai_stop`.
 #[tauri::command]
-pub async fn ai_plan(kind: String, path: String, state: tauri::State<'_, crate::AppState>) -> Result<Plan, String> {
+pub async fn ai_plan(kind: String, path: String, run: Option<String>, state: tauri::State<'_, crate::AppState>) -> Result<Plan, String> {
+    let run = Run::new(run);
     if !matches!(kind.as_str(), "structure" | "rename") {
         return Err("AI 계획은 구조 정리(structure)와 이름 정리(rename)만 만들어요".into());
     }
@@ -2861,7 +2962,15 @@ pub async fn ai_plan(kind: String, path: String, state: tauri::State<'_, crate::
     }
     let root = normalize_abs(&path).ok_or(BAD_PATH)?;
     let shared = shared_for(&state, &root);
-    crate::blocking(move || make_plan(&s, &kind, &root, shared)).await?
+    crate::blocking(move || make_plan(&s, &kind, &root, shared, run.stop.clone())).await?
+}
+
+/// Stops the explanation or plan `run`; one that has ended (or never was) is nothing to stop.
+#[tauri::command]
+pub fn ai_stop(run: String) {
+    if let Some(stop) = RUNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&run) {
+        stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Risk scores for items (metadata only), from the judge the settings pick
@@ -4045,5 +4154,136 @@ mod tests {
         assert_eq!(secrets_of(&[("x-goog-api-key", key)]), [key]);
         let body = json!({ "error": { "code": 400, "message": format!("API key not valid: {key}"), "status": "INVALID_ARGUMENT" } }).to_string();
         assert!(!status_error("Gemini API", 400, &body, &secrets_of(&[("x-goog-api-key", key)])).contains("SECRET"));
+    }
+
+    /// A server on this PC that takes each request and never answers; `stop` is set once one is in.
+    fn silent_server(stop: &Arc<AtomicBool>) -> String {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for taken in server.incoming() {
+                open.push(taken);
+                stop.store(true, Ordering::Relaxed);
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn stopping_ends_a_cli_run() {
+        let dir = temp_root("stop-cli");
+        let stop = Arc::new(AtomicBool::new(false));
+        let (at, flag) = (dir.clone(), stop.clone());
+        let stopper = std::thread::spawn(move || {
+            // Stopped once the program runs for sure.
+            let begun = Instant::now();
+            while !at.join("up").exists() && begun.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            // A folder a program runs in cannot be removed.
+            let held = fs::remove_dir_all(&at).is_err();
+            flag.store(true, Ordering::Relaxed);
+            (held, Instant::now())
+        });
+        let run_in = dir.clone();
+        let out = stoppable(stop, move || {
+            let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into()));
+            let args = ["/d", "/s", "/c", "echo up>up& ping -n 30 127.0.0.1 >nul"].map(OsString::from);
+            run_cli(&cmd, &args, "", &run_in, Duration::from_secs(60), "시험").map(|_| ())
+        });
+        let back = Instant::now();
+        let (held, stopped_at) = stopper.join().unwrap();
+        assert_eq!(out, Err(STOPPED.to_string()));
+        assert!(held, "the program was not running");
+        assert!(back.duration_since(stopped_at) < Duration::from_secs(3));
+        // The whole program tree is gone soon after: nothing holds its folder.
+        while fs::remove_dir_all(&dir).is_err() && dir.exists() {
+            assert!(stopped_at.elapsed() < Duration::from_secs(5), "still running");
+            std::thread::sleep(CLI_TICK);
+        }
+    }
+
+    #[test]
+    fn stopping_does_not_wait_for_a_server() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let url = silent_server(&stop);
+        let start = Instant::now();
+        let out = stoppable(stop, move || post_json("시험", &url, &[], &json!({}), Duration::from_secs(20)));
+        assert_eq!(out, Err(STOPPED.to_string()));
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_stopped_request_is_not_sent_again() {
+        // On a thread of its own, as `stoppable` runs it: what that thread itself does is looked at.
+        let (sent, out) = std::thread::spawn(|| {
+            let stop = Arc::new(AtomicBool::new(false));
+            STOP.set(Some(stop.clone()));
+            let mut sent = 0;
+            let mut send = || {
+                sent += 1;
+                stop.store(true, Ordering::Relaxed);
+                Ok(Reply { status: 503, body: String::new(), retry_after: None, location: None })
+            };
+            // The real wait (2 s) ends early too.
+            let start = Instant::now();
+            let out = exchange("시험", &[], &mut send, &pause);
+            assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+            (sent, out)
+        })
+        .join()
+        .unwrap();
+        assert_eq!((sent, out), (1, Err(STOPPED.to_string())));
+    }
+
+    #[test]
+    fn an_answer_that_came_first_is_kept() {
+        // Stopped as the answer comes: it is there when the stop is seen.
+        let stop = Arc::new(AtomicBool::new(false));
+        let late = stop.clone();
+        let out = stoppable(stop.clone(), move || {
+            late.store(true, Ordering::Relaxed);
+            Ok(1)
+        });
+        assert_eq!(out, Ok(1));
+        // Stopped before it began, nothing is asked.
+        assert_eq!(stoppable(stop, || -> Result<i32, String> { panic!("asked") }), Err(STOPPED.to_string()));
+    }
+
+    #[test]
+    fn stopping_an_unknown_run_does_nothing() {
+        let id = "test-stop-unknown";
+        ai_stop(id.into());
+        let run = Run::new(Some(id.into()));
+        let other = Run::new(Some("test-stop-other".into()));
+        assert!(!run.stop.load(Ordering::Relaxed));
+        ai_stop(id.into());
+        assert!(run.stop.load(Ordering::Relaxed) && !other.stop.load(Ordering::Relaxed));
+        drop(run);
+        let runs = RUNS.lock().unwrap();
+        assert!(!runs.contains_key(id) && runs.contains_key("test-stop-other"));
+    }
+
+    #[test]
+    fn a_stopped_plan_is_an_error_before_it_could_be_saved() {
+        // In the user's profile: no plan is made for the temp folder (app data).
+        let dir = PathBuf::from(std::env::var("USERPROFILE").unwrap()).join(format!("ff-ai-test-stop-plan-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.txt"), "a").unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = AiSettings {
+            provider: "ollama".into(),
+            ollama_url: silent_server(&stop),
+            ollama_model: "test".into(),
+            confirm_before_send: false,
+            ..AiSettings::default()
+        };
+        let out = make_plan(&s, "structure", &dir.to_string_lossy(), None, stop);
+        let _ = fs::remove_dir_all(&dir);
+        // This error comes from asking, which `make_plan` does before it saves. (The store itself is
+        // the user's own here: reading its list may write to it.)
+        assert_eq!(out.unwrap_err(), STOPPED);
     }
 }

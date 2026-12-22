@@ -1762,6 +1762,7 @@ pub fn run() {
             ai::ai_preview,
             ai::ai_explain,
             ai::ai_plan,
+            ai::ai_stop,
             ai::jev_risk,
             meaning::jev_find,
             meaning::ai_find,
