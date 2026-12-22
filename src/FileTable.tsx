@@ -87,6 +87,13 @@ interface Props {
   onRange?: (first: number, last: number) => void;
   /** Rows one PageUp or PageDown moves, called whenever it changes (pageStep). */
   onPage?: (items: number) => void;
+  /**
+   * Where to start when `resetKey` changes: scrolled to `top`, with `focus` counted as in sight
+   * already (focusing it does not scroll). Null: at the top.
+   */
+  start?: { top: number; focus: string | null } | null;
+  /** How far the view is scrolled, called whenever it changes and when it starts over. */
+  onScrollTop?: (top: number) => void;
 }
 
 /**
@@ -113,7 +120,8 @@ export function pressItem(
 export function FileTable(p: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
-  const [height, setHeight] = useState(600);
+  // 0 until measured, or while there is no room.
+  const [height, setHeight] = useState(0);
   const renameAt = useMemo(
     () => (p.renaming === null ? -1 : p.entries.findIndex((e) => e.path === p.renaming)),
     [p.entries, p.renaming],
@@ -122,7 +130,9 @@ export function FileTable(p: Props) {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setHeight(el.clientHeight));
+    const measure = () => setHeight(el.clientHeight);
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -138,21 +148,31 @@ export function FileTable(p: Props) {
   // The path last scrolled to. Another folder or search starts over.
   const revealed = useRef<string | null>(null);
 
-  // Back to the top only for another folder or search, not on every reload or re-sort.
+  // Back to the top (or to `start`) only for another folder or search, not on every reload or
+  // re-sort. Not measured (no size yet), nothing scrolls: the place to go to waits.
+  const measured = height > 0;
+  const goTo = useRef<number | null>(null);
   useEffect(() => {
-    revealed.current = null;
-    if (scroller.current) scroller.current.scrollTop = 0;
+    revealed.current = p.start?.focus ?? null;
+    goTo.current = p.start?.top ?? 0;
   }, [p.resetKey]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !measured || goTo.current === null) return;
+    el.scrollTop = goTo.current;
+    goTo.current = null;
+    p.onScrollTop?.(el.scrollTop);
+  }, [p.resetKey, measured]);
 
   // Keep the focused row visible when the focus moves to another item (keyboard, click, the
   // next row after a trash), not when a live reload or re-run only moves the focused item to
   // another row: that would pull the view back to it while the user scrolls away.
   const focusPath = p.entries[p.focus]?.path ?? null;
   useEffect(() => {
-    if (focusPath === null || focusPath === revealed.current) return;
+    if (!measured || focusPath === null || focusPath === revealed.current) return;
     revealed.current = focusPath;
     reveal(p.focus);
-  }, [focusPath]);
+  }, [focusPath, measured]);
 
   // F2 on a selected row that is scrolled away: bring it into view.
   useEffect(() => reveal(renameAt), [p.renaming]);
@@ -172,6 +192,11 @@ export function FileTable(p: Props) {
   const page = Math.max(1, Math.floor(height / ROW) - 1);
   const onPage = p.onPage;
   useEffect(() => onPage?.(page), [page, onPage]);
+
+  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    setScrollTop(e.currentTarget.scrollTop);
+    p.onScrollTop?.(e.currentTarget.scrollTop);
+  };
 
   return (
     <div className="table">
@@ -194,7 +219,7 @@ export function FileTable(p: Props) {
           );
         })}
       </div>
-      <div className="tbody" ref={scroller} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
+      <div className="tbody" ref={scroller} onScroll={onScroll}>
         {p.entries.length === 0 && <div className="empty">{p.emptyText}</div>}
         <div style={{ height: p.entries.length * ROW, position: "relative" }}>
           {drawn.map((i) => {

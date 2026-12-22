@@ -46,6 +46,7 @@ import { Hardlinks } from "./Hardlinks";
 import { FileTable, type ChangeCell, type Column, type RiskCell, type ScoreCell, type SortKey } from "./FileTable";
 import { GridView, gridStep } from "./GridView";
 import { findTyped, keysOf, nextStaying, pageStep, typedKey } from "./listKeys";
+import { childTowards, cutSpots, keepSpot, spotAt, type Spot } from "./spots";
 import { HELP_TIPS } from "./Help";
 import { MapView } from "./MapView";
 import { PlansInbox, PlanView } from "./PlanView";
@@ -848,6 +849,41 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   const progReq = useRef(0);
   const [uninstalling, setUninstalling] = useState(false);
 
+  // The history as of the last move, which may not be drawn yet: every move goes through moveTo.
+  const navRef = useRef(nav);
+  // Where each entry of the history was left.
+  const spots = useRef(new Map<number, Spot>());
+  // What to come back to once the folder moved to is listed: its spot (Back, Forward), or the
+  // folder one came out of (the way up).
+  const [arrival, setArrival] = useState<{ spot: Spot } | { child: string } | null>(null);
+  // What is on screen now, for the spot: null while the folder is not listed yet.
+  const onScreen = useRef<Pick<Spot, "view" | "focus"> & { selected: Set<string>; searching: boolean } | null>(null);
+  const scrolled = useRef(0);
+  const setScrolled = useCallback((top: number) => {
+    scrolled.current = top;
+  }, []);
+
+  const moveTo = useCallback((next: { list: string[]; pos: number }, coming: { spot: Spot } | null) => {
+    navRef.current = next;
+    setNav(next);
+    setArrival(coming);
+    setMade(null);
+    setSelected(new Set());
+    setFocusPath(null);
+    anchor.current = null;
+  }, []);
+
+  // Keeps the spot of the entry being left: none while search results cover it. Left before it was
+  // listed, it keeps the one it had.
+  const leave = useCallback(() => {
+    const s = onScreen.current;
+    onScreen.current = null;
+    if (!s) return;
+    const { list, pos } = navRef.current;
+    const spot = { path: list[pos], view: s.view, top: scrolled.current, focus: s.focus, selected: [...s.selected] };
+    keepSpot(spots.current, pos, s.searching ? null : spot);
+  }, []);
+
   // Opening a folder leaves the name search; AI 검색's results give way to the folder too (they
   // are kept: "AI" shows them again), while with none on screen the box stays in AI mode.
   // Goes up with every move: an address looked up meanwhile no longer counts.
@@ -859,23 +895,26 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     if (modeRef.current === "ai" && aiResRef.current) setMode("name");
     if (!target) return;
     // Opening the folder already shown adds no history entry (Back would seem to do nothing).
-    setNav((n) =>
-      (n.list[n.pos] ?? "").toLowerCase() === target.toLowerCase()
-        ? n
-        : { list: [...n.list.slice(0, n.pos + 1), target], pos: n.pos + 1 },
-    );
-  }, []);
+    const { list, pos } = navRef.current;
+    if ((list[pos] ?? "").toLowerCase() === target.toLowerCase()) return;
+    leave();
+    cutSpots(spots.current, pos + 1);
+    moveTo({ list: [...list.slice(0, pos + 1), target], pos: pos + 1 }, null);
+  }, [leave, moveTo]);
 
   // Back and Forward leave search mode, like opening a folder does.
   const go = useCallback((step: number) => {
     moves.current++;
-    setNav((n) => {
-      const p = n.pos + step;
-      return p >= 0 && p < n.list.length ? { ...n, pos: p } : n;
-    });
+    const { list, pos } = navRef.current;
+    const to = pos + step;
+    if (to >= 0 && to < list.length) {
+      leave();
+      const spot = spotAt(spots.current, to, list[to]);
+      moveTo({ list, pos: to }, spot && { spot });
+    }
     setQuery("");
     if (modeRef.current === "ai" && aiResRef.current) setMode("name");
-  }, []);
+  }, [leave, moveTo]);
 
   // Reads a folder this account may not open through the admin session. `ask`: the user asked
   // (the banner's button), so a session may start (one UAC prompt); otherwise only one already
@@ -1102,19 +1141,20 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       }
       const to = up;
       toast(`${from} 폴더가 지워졌거나 이름이 바뀌었어요. 위 폴더를 보여 드려요.`);
-      setNav((n) => {
-        if (n.list[n.pos] !== from) return n;
-        const list = [...n.list];
-        if (n.pos > 0 && pathKey(list[n.pos - 1]) === pathKey(to)) {
-          list.splice(n.pos, 1);
-          return { list, pos: n.pos - 1 };
-        }
-        list[n.pos] = to;
-        return { list, pos: n.pos };
-      });
+      const { list: before, pos } = navRef.current;
+      if (before[pos] !== from) return true;
+      // Positions may shift here; a spot is used only for the folder it was kept for (spotAt).
+      const list = [...before];
+      if (pos > 0 && pathKey(list[pos - 1]) === pathKey(to)) {
+        list.splice(pos, 1);
+        moveTo({ list, pos: pos - 1 }, null);
+      } else {
+        list[pos] = to;
+        moveTo({ list, pos }, null);
+      }
       return true;
     },
-    [toast],
+    [toast, moveTo],
   );
 
   // The folder the tab opened with. When it is gone (a tab restored from the last session, a
@@ -1346,6 +1386,9 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   const treeShown = !searching && !readOnly && view === "tree";
   const gridShown = !searching && view === "grid";
   const mapShown = !searching && !readOnly && view === "map";
+  // The folder the list or the icons show (resetKey), by its place in the history: two entries of
+  // the same folder were scrolled each on their own.
+  const folderKey = readOnly ? `admin:${pos}:${path}` : `dir:${pos}:${fresh?.path ?? ""}`;
 
   // The list's "변화" column: this folder compared with the scan before, one level deep.
   const diffWanted = diffOn && view === "list" && !searching && !readOnly && !!path;
@@ -1943,6 +1986,41 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     anchor.current = e.path;
   }, [rows, reveal, listed, path, toast]);
 
+  // Come back to a folder: once it is listed (with administrator rights too), what was selected
+  // there is again, as far as it is still there. Only once, and not over what the user chose
+  // meanwhile or an item that is to be selected; the tree and the map show no selection.
+  const revealing = reveal !== null && reveal.dir === pathKey(path);
+  const free = !revealing && made === null && selected.size === 0 && focusPath === null;
+  const landing = listed && !treeShown && !mapShown && free ? arrival : null;
+  // The scroll position goes to the view along with the listing, and only to the kind of view it
+  // was taken in.
+  const back = landing && "spot" in landing && landing.spot.view === view ? landing.spot : null;
+  useEffect(() => {
+    if (arrival === null || !listed) return;
+    setArrival(null);
+    if (!landing) return;
+    if ("child" in landing) {
+      const key = pathKey(landing.child);
+      const e = rows.find((r) => r.path === landing.child) ?? rows.find((r) => pathKey(r.path) === key);
+      // Not in the list (hidden): nothing is selected.
+      if (!e) return;
+      setSelected(new Set([e.path]));
+      setFocusPath(e.path);
+      anchor.current = e.path;
+      return;
+    }
+    const { selected: were, focus: at } = landing.spot;
+    const chosen = new Set(were);
+    setSelected(new Set(rows.filter((r) => chosen.has(r.path)).map((r) => r.path)));
+    const focused = rows.some((r) => r.path === at) ? at : null;
+    setFocusPath(focused);
+    anchor.current = focused;
+  }, [arrival, listed, landing, rows]);
+
+  useLayoutEffect(() => {
+    onScreen.current = searching || listed ? { view, focus: focusPath, selected, searching } : null;
+  });
+
   const select = (i: number, mode: "single" | "toggle" | "range") => {
     setMenu(null);
     const e = rows[i];
@@ -1971,9 +2049,17 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     else api.open(e.path).catch((err) => toast(String(err), "error"));
   };
 
+  // To a folder above the one shown ("위로", Backspace, the address's crumbs): the folder one
+  // comes out of is selected there.
+  const goAbove = (to: string) => {
+    navigate(to);
+    const child = childTowards(path, to);
+    if (child) setArrival({ child });
+  };
+
   const goUp = () => {
     const up = parentOf(path);
-    if (up) navigate(up);
+    if (up) goAbove(up);
   };
 
   // F5 and the refresh button: the open folders in the tree list again too, and the map draws again.
@@ -3136,7 +3222,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
                       className="crumb"
                       onClick={(e) => {
                         e.stopPropagation();
-                        navigate(crumbs.slice(0, i + 1).join("\\") + (i === 0 ? "\\" : ""));
+                        goAbove(crumbs.slice(0, i + 1).join("\\") + (i === 0 ? "\\" : ""));
                       }}
                     >
                       {shown(c)}
@@ -3537,7 +3623,9 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
           {gridShown && (
             <GridView
               entries={rows}
-              resetKey={readOnly ? `admin:${path}` : `dir:${fresh?.path ?? ""}`}
+              resetKey={folderKey}
+              start={back}
+              onScrollTop={setScrolled}
               selected={selected}
               focus={focus}
               onSelect={select}
@@ -3557,7 +3645,9 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
           {!treeShown && !gridShown && !mapShown && (
             <FileTable
               entries={rows}
-              resetKey={shownRes ? `search:${shownRes.key}` : readOnly ? `admin:${path}` : `dir:${fresh?.path ?? ""}`}
+              resetKey={shownRes ? `search:${shownRes.key}` : folderKey}
+              start={back}
+              onScrollTop={setScrolled}
               columns={columnsShown}
               sort={{ key: sortKey, desc: sort.desc }}
               onSort={(key) =>

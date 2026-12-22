@@ -32,6 +32,13 @@ export interface GridViewProps {
   onColumns?: (columns: number) => void;
   /** Tiles one PageUp or PageDown moves, called whenever it changes (pageStep). */
   onPage?: (items: number) => void;
+  /**
+   * Where to start when `resetKey` changes: scrolled to `top`, with `focus` counted as in sight
+   * already (focusing it does not scroll). Null: at the top.
+   */
+  start?: { top: number; focus: string | null } | null;
+  /** How far the view is scrolled, called whenever it changes and when it starts over. */
+  onScrollTop?: (top: number) => void;
   /** The pointer moved with the button held on a tile: drag the items out (see Explorer). */
   onDragOut?: (entry: Entry) => void;
   /** Folder tiles take dropped files (they carry data-path, which App's drop looks for). */
@@ -217,16 +224,25 @@ export function GridView(p: GridViewProps) {
   // The path last scrolled to. Another folder or search starts over.
   const revealed = useRef<string | null>(null);
 
-  // Back to the top only for another folder or search, not on every reload or re-sort.
+  // Back to the top (or to `start`) only for another folder or search, not on every reload or
+  // re-sort. Not measured (no size yet), nothing scrolls: the place to go to waits.
+  const measured = size.width > 0;
+  const goTo = useRef<number | null>(null);
   useEffect(() => {
-    revealed.current = null;
-    if (scroller.current) scroller.current.scrollTop = 0;
+    revealed.current = p.start?.focus ?? null;
+    goTo.current = p.start?.top ?? 0;
   }, [p.resetKey]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !measured || goTo.current === null) return;
+    el.scrollTop = goTo.current;
+    goTo.current = null;
+    p.onScrollTop?.(el.scrollTop);
+  }, [p.resetKey, measured]);
 
   // Keep the focused tile visible when the focus moves to another item, not when a live
   // reload only moves the focused item to another place (as in FileTable).
   const focusPath = p.entries[p.focus]?.path ?? null;
-  const measured = size.width > 0;
   useEffect(() => {
     if (!measured || focusPath === null || focusPath === revealed.current) return;
     revealed.current = focusPath;
@@ -245,8 +261,13 @@ export function GridView(p: GridViewProps) {
   // The tile being renamed stays mounted while scrolled away, so the typed name is not lost.
   if (renameAt >= 0 && (renameAt < first || renameAt >= last)) drawn.push(renameAt);
 
+  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    setScrollTop(e.currentTarget.scrollTop);
+    p.onScrollTop?.(e.currentTarget.scrollTop);
+  };
+
   return (
-    <div className="grid-view" ref={scroller} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
+    <div className="grid-view" ref={scroller} onScroll={onScroll}>
       {p.entries.length === 0 && <div className="empty">{p.emptyText}</div>}
       <div style={{ height: rows > 0 ? rows * TILE_H + PAD * 2 : 0, position: "relative" }}>
         {drawn.map((i) => {
