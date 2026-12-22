@@ -919,7 +919,8 @@ fn uninstall_command(key_name: &str, windows_installer: bool, uninstall: Option<
     if windows_installer && is_guid(key_name) {
         return Some(Uninstall::Msi(key_name.to_uppercase()));
     }
-    let (exe, args) = split_command(uninstall?)?;
+    // Windows expands variables in it whatever type the value has.
+    let (exe, args) = split_command(&expand_env(uninstall?))?;
     if is_msiexec(&exe)
         && let Some(code) = msi_code(&args)
     {
@@ -944,8 +945,9 @@ fn msi_code(args: &str) -> Option<String> {
 }
 
 /// A command line split into the program and its arguments: a quoted
-/// program, else the shortest start that ends in `.exe` before a space or
-/// the end (an unquoted path with spaces), else the first word.
+/// program, else the shortest start that ends in `.exe` (of a full path also
+/// `.bat` or `.cmd`) before a space or the end (an unquoted path with
+/// spaces), else the first word.
 fn split_command(cmd: &str) -> Option<(String, String)> {
     let cmd = cmd.trim();
     if cmd.is_empty() {
@@ -958,13 +960,13 @@ fn split_command(cmd: &str) -> Option<(String, String)> {
     }
     // ASCII lower case keeps every byte where it was.
     let lower = cmd.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(i) = lower[from..].find(".exe") {
-        let end = from + i + 4;
-        if cmd[end..].chars().next().is_none_or(char::is_whitespace) {
-            return Some((cmd[..end].to_string(), cmd[end..].trim().to_string()));
-        }
-        from = end;
+    // `cmd /c C:\x\un.bat` starts cmd: a script counts only where the line starts with its path.
+    let kinds: &[&str] = if is_absolute(cmd) { &[".exe", ".bat", ".cmd"] } else { &[".exe"] };
+    let ends = |kind: &&str| {
+        lower.match_indices(*kind).map(|(i, k)| i + k.len()).find(|&end| cmd[end..].chars().next().is_none_or(char::is_whitespace))
+    };
+    if let Some(end) = kinds.iter().filter_map(ends).min() {
+        return Some((cmd[..end].to_string(), cmd[end..].trim().to_string()));
     }
     match cmd.split_once(char::is_whitespace) {
         Some((exe, args)) => Some((exe.to_string(), args.trim().to_string())),
@@ -2468,6 +2470,11 @@ mod tests {
         assert_eq!(split(r"C:\Tools\my.exes\un.EXE -q  1"), pair(r"C:\Tools\my.exes\un.EXE", "-q  1"));
         assert_eq!(split("MsiExec.exe /X{12345678-ABCD-ABCD-ABCD-1234567890AB}"), pair("MsiExec.exe", "/X{12345678-ABCD-ABCD-ABCD-1234567890AB}"));
         assert_eq!(split("rundll32 dfshim.dll,ShArpMaintain app.application"), pair("rundll32", "dfshim.dll,ShArpMaintain app.application"));
+        // A script's path with spaces too, but not one a program is given.
+        assert_eq!(split(r"C:\Program Files\Foo\uninstall.bat /x"), pair(r"C:\Program Files\Foo\uninstall.bat", "/x"));
+        assert_eq!(split(r"C:\Program Files\Foo\Remove.CMD"), pair(r"C:\Program Files\Foo\Remove.CMD", ""));
+        assert_eq!(split(r"cmd /c C:\Foo Bar\uninstall.bat"), pair("cmd", r"/c C:\Foo Bar\uninstall.bat"));
+        assert_eq!(split(r"C:\Program Files\Foo\un.exe C:\Foo\list.bat"), pair(r"C:\Program Files\Foo\un.exe", r"C:\Foo\list.bat"));
         assert_eq!(split("  "), None);
         assert_eq!(split(r#""C:\unterminated.exe"#), None);
         assert_eq!(split(r#""" /x"#), None);
@@ -2482,6 +2489,12 @@ mod tests {
         );
         assert_eq!(uninstall_command("Foo", false, Some("msiexec.exe /fa something")), Some(Uninstall::Run { exe: "msiexec.exe".into(), args: "/fa something".into() }));
         assert_eq!(uninstall_command("Foo", false, None), None);
+        // Environment variables also where the key's type does not say so (REG_SZ).
+        let root = std::env::var("SystemRoot").unwrap();
+        assert_eq!(
+            uninstall_command("Foo", false, Some(r"%SystemRoot%\Foo Bar\un.exe /x 100%")),
+            Some(Uninstall::Run { exe: format!(r"{root}\Foo Bar\un.exe"), args: "/x 100%".into() })
+        );
         assert_eq!(icon_exe(r#""C:\Program Files\Foo\foo.exe",0"#).as_deref(), Some(r"C:\Program Files\Foo\foo.exe"));
         assert_eq!(icon_exe(r"C:\Program Files\Foo\foo.exe,-101").as_deref(), Some(r"C:\Program Files\Foo\foo.exe"));
         assert_eq!(icon_exe(r"C:\Program Files\Foo\foo.ico"), None);
