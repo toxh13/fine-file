@@ -75,7 +75,7 @@ pub struct DupProgress {
     /// Files in "size"; bytes read in "partial" and "full".
     pub done: u64,
     pub total: u64,
-    /// Groups found so far, and the bytes they waste (all copies but one).
+    /// Groups found so far, and the bytes they waste (`wasted_by`).
     pub groups: u64,
     pub wasted: u64,
     /// The files left out so far and why; why a job failed.
@@ -86,6 +86,10 @@ pub struct DupProgress {
 pub struct DupFile {
     pub path: String,
     pub modified: i64,
+    /// Names (hard links) the file has, in these folders or elsewhere; 1
+    /// when that is not known. With more than one, sending this name to the
+    /// Recycle Bin frees nothing: the content stays under the others.
+    pub links: u32,
     /// The file's category ("program", "game", "system", ...): "system",
     /// "program", "game" or "dev" whenever the folders it is in are such
     /// (`classify::program_category`, app data counted as "program"), and
@@ -209,9 +213,11 @@ pub(crate) fn found(id: Option<u64>) -> Result<Vec<DupGroup>, String> {
     Ok(jobs.into_iter().flat_map(|j| j.groups.iter().cloned()).collect())
 }
 
-/// Bytes a group would free if one copy were kept.
+/// Bytes a group would free at most if one copy were kept: a copy with
+/// other names (hard links) frees nothing.
 fn wasted_by(g: &DupGroup) -> u64 {
-    g.size.saturating_mul(g.files.len().saturating_sub(1) as u64)
+    let single = g.files.iter().filter(|f| f.links < 2).count();
+    g.size.saturating_mul(single.min(g.files.len().saturating_sub(1)) as u64)
 }
 
 /// Where a job's events go: the window, or a test.
@@ -458,8 +464,11 @@ impl Run {
         let probes: Vec<Option<Probe>> =
             pool.install(|| order.par_iter().map(|&i| self.quick(&cands[i])).collect::<Result<_, _>>())?;
         let mut buckets: HashMap<(u64, [u8; 32]), Vec<Named>> = HashMap::new();
+        // DupFile.links of each candidate read.
+        let mut links = vec![1; cands.len()];
         for (&i, probe) in order.iter().zip(probes) {
             if let Some(p) = probe {
+                links[i] = p.links;
                 buckets.entry((cands[i].size, p.hash)).or_default().push((i, p.key));
             }
         }
@@ -472,7 +481,7 @@ impl Run {
             }
             // The quick hash read all of a small file: that match is final.
             if size <= WHOLE {
-                small.push(group(&cands, size, hash, files, &self.markers));
+                small.push(group(&cands, &links, size, hash, files, &self.markers));
             } else {
                 big.push((size, files));
             }
@@ -484,7 +493,7 @@ impl Run {
         // groups first, so the threads end at about the same time.
         big.sort_unstable_by_key(|(size, files)| Reverse(size.saturating_mul(files.len() as u64)));
         self.begin("full", big.iter().map(|(size, files)| size.saturating_mul(files.len() as u64)).sum());
-        pool.install(|| big.par_iter().try_for_each(|(size, files)| self.full_group(&cands, *size, files)))?;
+        pool.install(|| big.par_iter().try_for_each(|(size, files)| self.full_group(&cands, &links, *size, files)))?;
         Ok(())
     }
 
@@ -503,16 +512,17 @@ impl Run {
     }
 
     fn quick_read(&self, c: &Candidate, read: &mut u64) -> Result<Probe, Halt> {
-        let (mut file, key) = open(c, false).map_err(Halt::Skip)?;
+        let (mut file, facts) = open(c, false).map_err(Halt::Skip)?;
         let mut buf = vec![0; BLOCK as usize];
         let hash = hash_parts(&mut file, &quick_ranges(c.size), &mut buf, &mut |n| self.step(n, read))?;
         unchanged(&file, c).map_err(Halt::Skip)?;
-        Ok(Probe { hash: *hash.as_bytes(), key })
+        // A file system that does not tell gives 0.
+        Ok(Probe { hash: *hash.as_bytes(), key: facts.key, links: facts.links.max(1) })
     }
 
     /// Full hashes of one group whose quick hashes matched; adds the
     /// duplicates found.
-    fn full_group(&self, cands: &[Candidate], size: u64, files: &[usize]) -> Result<(), Cancelled> {
+    fn full_group(&self, cands: &[Candidate], links: &[u32], size: u64, files: &[usize]) -> Result<(), Cancelled> {
         let mut buf = vec![0; FULL_BUF];
         let mut keys = HashSet::new();
         let mut by_hash: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
@@ -540,7 +550,7 @@ impl Run {
         let found = by_hash
             .into_iter()
             .filter(|(_, f)| f.len() >= 2)
-            .map(|(hash, f)| group(cands, size, hash, f, &self.markers))
+            .map(|(hash, f)| group(cands, links, size, hash, f, &self.markers))
             .collect();
         self.add(found);
         Ok(())
@@ -555,8 +565,8 @@ impl Run {
         buf: &mut [u8],
         read: &mut u64,
     ) -> Result<Option<[u8; 32]>, Halt> {
-        let (mut file, key) = open(c, true).map_err(Halt::Skip)?;
-        if key.is_some_and(|k| !keys.insert(k)) {
+        let (mut file, facts) = open(c, true).map_err(Halt::Skip)?;
+        if facts.key.is_some_and(|k| !keys.insert(k)) {
             return Ok(None);
         }
         let hash = hash_parts(&mut file, &[(0, c.size)], buf, &mut |n| self.step(n, read))?;
@@ -679,6 +689,7 @@ impl Run {
 struct Probe {
     hash: [u8; 32],
     key: Option<FileKey>,
+    links: u32,
 }
 
 /// Which file a handle is open on: the volume serial and the 128-bit file
@@ -745,7 +756,7 @@ fn judge(c: &Candidate, attrs: u32, size: u64, modified: i64) -> Result<(), Skip
 
 /// Opens a candidate to read, if it is still what the index said, and tells
 /// which file it is.
-fn open(c: &Candidate, sequential: bool) -> Result<(File, Option<FileKey>), Skip> {
+fn open(c: &Candidate, sequential: bool) -> Result<(File, Facts), Skip> {
     let path = win::verbatim(Path::new(&c.path));
     let lost = |e: io::Error| if e.kind() == io::ErrorKind::NotFound { Skip::Changed } else { Skip::Unreadable };
     // The attributes first, through a handle that cannot read: an
@@ -762,7 +773,7 @@ fn open(c: &Candidate, sequential: bool) -> Result<(File, Option<FileKey>), Skip
     // Again from the handle: it may have changed in between.
     let f = facts(&file).ok_or(Skip::Unreadable)?;
     judge(c, f.attrs, f.size, f.modified)?;
-    Ok((file, f.key))
+    Ok((file, f))
 }
 
 /// After reading: whether the file stayed as it was meanwhile.
@@ -827,12 +838,13 @@ fn category_of(path: &str, name: &str) -> &'static str {
     crate::classify::program_category(path, name, false).unwrap_or_else(|| crate::classify::category(path, name, false))
 }
 
-fn group(cands: &[Candidate], size: u64, hash: [u8; 32], files: Vec<usize>, markers: &links::Markers) -> DupGroup {
-    let file = |c: &Candidate| {
+fn group(cands: &[Candidate], names: &[u32], size: u64, hash: [u8; 32], files: Vec<usize>, markers: &links::Markers) -> DupGroup {
+    let file = |i: usize| {
+        let c = &cands[i];
         let name = c.path.rsplit('\\').next().unwrap_or(&c.path);
-        DupFile { path: c.path.clone(), modified: c.modified, category: category_of(&c.path, name), link_block: None, link_optin: false }
+        DupFile { path: c.path.clone(), modified: c.modified, links: names[i], category: category_of(&c.path, name), link_block: None, link_optin: false }
     };
-    let mut files: Vec<DupFile> = files.into_iter().map(|i| file(&cands[i])).collect();
+    let mut files: Vec<DupFile> = files.into_iter().map(file).collect();
     files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
     let judged = links::judge_group(&paths, size, markers);
@@ -1055,6 +1067,51 @@ mod tests {
         assert!(found.contains(&"s-copy.bin".to_string()));
         assert!(found.contains(&"s.bin".to_string()) != found.contains(&"s-link.bin".to_string()));
         assert_eq!(report.wasted, 4000);
+    }
+
+    #[test]
+    fn a_copy_with_other_names_frees_nothing() {
+        let t = Temp::new("other-names");
+        // Read whole by the quick hash, and by the full one.
+        let small = content(4000, 4);
+        let big = content(400_000, 5);
+        let mut cands = Vec::new();
+        for (tag, bytes) in [("s", &small), ("b", &big)] {
+            cands.push(t.file(&format!("{tag}-1.bin"), bytes, 0));
+            cands.push(t.file(&format!("{tag}-2.bin"), bytes, 9));
+            t.file(&format!("{tag}-linked.bin"), bytes, 5);
+            fs::hard_link(t.path(&format!("{tag}-linked.bin")), t.path(&format!("{tag}-other-name.bin"))).unwrap();
+            // Its other name is not among the files looked at.
+            cands.push(candidate(&t.path(&format!("{tag}-linked.bin"))));
+        }
+
+        let (report, events) = run(cands, None);
+        assert_eq!(report.groups.len(), 2);
+        for (g, tag) in report.groups.iter().zip(["b", "s"]) {
+            assert_eq!(names(g), [format!("{tag}-1.bin"), format!("{tag}-linked.bin"), format!("{tag}-2.bin")]);
+            assert_eq!(g.files.iter().map(|f| f.links).collect::<Vec<_>>(), [1, 2, 1]);
+        }
+        // The linked copy may be the one that stays: the other two free their room then.
+        assert_eq!(report.wasted, 2 * (400_000 + 4000));
+        assert_eq!(events.last().unwrap().wasted, report.wasted);
+    }
+
+    #[test]
+    fn wasted_counts_only_what_the_bin_would_free() {
+        let group = |links: &[u32]| DupGroup {
+            size: 10,
+            hash: String::new(),
+            files: links
+                .iter()
+                .map(|&links| DupFile { path: String::new(), modified: 0, links, category: "media", link_block: None, link_optin: false })
+                .collect(),
+        };
+        let wasted = |links: &[u32]| wasted_by(&group(links));
+        assert_eq!(wasted(&[1, 1, 1]), 20);
+        assert_eq!(wasted(&[1, 2, 1]), 20);
+        assert_eq!(wasted(&[2, 1]), 10);
+        assert_eq!(wasted(&[2, 3, 1]), 10);
+        assert_eq!(wasted(&[2, 3]), 0);
     }
 
     #[test]

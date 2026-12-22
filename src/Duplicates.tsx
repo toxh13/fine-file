@@ -208,6 +208,18 @@ function linkRefusal(f: DupFile, programs: boolean): string | null {
 const blockNote = (f: DupFile) =>
   f.link_optin ? `${shown(f.link_block ?? "")}. 확인 창에서 켤 수 있어요` : shown(f.link_block ?? NO_RULE);
 
+/**
+ * The file has other names (hard links), here or elsewhere: its content stays under them, so this
+ * name in the trash frees nothing. Auto-select leaves it alone.
+ */
+const hasOtherNames = (f: DupFile): boolean => f.links > 1;
+
+const OTHER_NAMES_NOTE = "하드 링크로 이어진 다른 이름이 있는 파일이에요. 휴지통으로 보내도 공간이 생기지 않아요";
+
+/** What the group would free at most if one copy were kept (dups.rs wasted_by). */
+const wastedBy = (g: DupGroup): number =>
+  g.size * Math.min(g.files.filter((f) => !hasOtherNames(f)).length, g.files.length - 1);
+
 /** Groups drawn at first; more on request (a big drive can have thousands). */
 const GROUP_PAGE = 100;
 
@@ -322,6 +334,7 @@ interface Notice {
 /** What the trash button would send, and what the prompt says about it. */
 interface Picked {
   paths: string[];
+  /** What it frees once the bin is emptied: nothing for a file with other names. */
   bytes: number;
   /** Groups it takes files from. */
   groups: number;
@@ -751,12 +764,14 @@ export function Duplicates({
     const n = new Set<string>();
     let spared = 0;
     let windows = 0;
+    let linked = 0;
     let appPicked = 0;
     for (const g of groups) {
       const keep = keeperOf(g, rule);
       for (const f of g.files) {
         if (f.path === keep) continue;
         if (inWindows(f)) windows++;
+        else if (hasOtherNames(f)) linked++;
         else if (!inAppFolder(f)) n.add(f.path);
         else if (!app) spared++;
         else {
@@ -781,6 +796,9 @@ export function Duplicates({
     if (windows > 0) {
       notes.push(`Windows 폴더 안의 파일 ${windows.toLocaleString()}개는 고르지 않았어요. 필요하면 직접 고르세요.`);
     }
+    if (linked > 0) {
+      notes.push(`다른 이름이 있는 파일 ${linked.toLocaleString()}개는 휴지통으로 보내도 공간이 생기지 않아서 고르지 않았어요.`);
+    }
     setAutoNote(notes.length ? notes.join(" ") : null);
   };
 
@@ -790,9 +808,10 @@ export function Duplicates({
     setAutoRule(null);
   };
 
+  /** What each file frees. */
   const sizes = useMemo(() => {
     const m = new Map<string, number>();
-    for (const g of groups) for (const f of g.files) m.set(f.path, g.size);
+    for (const g of groups) for (const f of g.files) m.set(f.path, hasOtherNames(f) ? 0 : g.size);
     return m;
   }, [groups]);
 
@@ -814,7 +833,7 @@ export function Duplicates({
         if (inWindows(f)) windows.push(f.path);
         else if (inAppFolder(f)) app.push(f.path);
       }
-      bytes += sel.length * g.size;
+      bytes += sel.filter((f) => !hasOtherNames(f)).length * g.size;
     });
     return { paths, bytes, groups: touched, app, windows, unseen };
   }, [groups, selected, limit]);
@@ -824,7 +843,7 @@ export function Duplicates({
   // the rest may not.
   const linkAny = picked.paths.length > 0;
 
-  const wasted = groups.reduce((s, g) => s + g.size * (g.files.length - 1), 0);
+  const wasted = groups.reduce((s, g) => s + wastedBy(g), 0);
   const fileCount = groups.reduce((s, g) => s + g.files.length, 0);
 
   // Hard links need NTFS: a drive known to be something else (exFAT, FAT32) gets no link button.
@@ -962,7 +981,14 @@ export function Duplicates({
         if (bad.has(g.keep)) continue;
         for (const o of g.others) if (!bad.has(o)) merged.add(o);
       }
-      if (merged.size && run.search === job.current) dropFiles(merged);
+      if (merged.size && run.search === job.current) {
+        dropFiles(merged);
+        // The files kept have the merged names too now.
+        const kept = new Set(run.groups.filter((g) => g.others.some((o) => merged.has(o))).map((g) => g.keep));
+        setGroups((gs) =>
+          gs.map((g) => ({ ...g, files: g.files.map((f) => (kept.has(f.path) ? { ...f, links: f.links + 1 } : f)) })),
+        );
+      }
     }
     // What the Recycle Bin got (not the copies left in place, nor files that were one already).
     const bytes = j.freed_bytes ?? [...merged].reduce((s, p) => s + (sizes.get(p) ?? 0), 0);
@@ -1273,7 +1299,7 @@ export function Duplicates({
                     <span>
                       {formatSize(g.size)} × {g.files.length.toLocaleString()}개
                     </span>
-                    <span className="muted">낭비 {formatSize(g.size * (g.files.length - 1))}</span>
+                    <span className="muted">낭비 {formatSize(wastedBy(g))}</span>
                   </header>
                   {g.files.map((f) => {
                     const on = selected.has(f.path);
@@ -1303,6 +1329,11 @@ export function Duplicates({
                         {f.link_block !== null && (
                           <span className={`v04-tag nolink${f.link_optin ? " optin" : ""}`} title={blockNote(f)}>
                             링크 안 됨
+                          </span>
+                        )}
+                        {hasOtherNames(f) && (
+                          <span className="v04-tag nolink" title={OTHER_NAMES_NOTE}>
+                            다른 이름 있음
                           </span>
                         )}
                         {on ? (

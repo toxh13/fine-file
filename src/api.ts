@@ -244,6 +244,8 @@ export interface DupProgress {
 export interface DupFile {
   path: string;
   modified: number;
+  /** Names (hard links) the file has. More than one: this name in the trash frees nothing. */
+  links: number;
   /** classify.rs's category of the file, so automatic picks keep away from what programs need. */
   category: Category;
   /**

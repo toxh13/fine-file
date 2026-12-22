@@ -2898,7 +2898,8 @@ fn cleanup_steps(ix: &Index, top: u32, top_path: &str, now: i64) -> Vec<PlanStep
 
 /// "dedupe": in each group of files of equal content, the newest copy that
 /// is no program's stays (the newest of all if every copy is), and every
-/// other copy that is no program's goes to the Recycle Bin, selected. Each
+/// other copy that is no program's goes to the Recycle Bin, selected; one
+/// with other names (hard links) stays too, as that would free nothing. Each
 /// step comes with the copy that stays (`Keep`, its step id still 0), which
 /// is checked again before the step runs.
 fn dedupe_steps(groups: &[DupGroup]) -> Vec<(PlanStep, Keep)> {
@@ -2907,7 +2908,7 @@ fn dedupe_steps(groups: &[DupGroup]) -> Vec<(PlanStep, Keep)> {
     for g in groups {
         // Newest first already.
         let Some(kept) = g.files.iter().find(|f| !program(f.category)).or(g.files.first()) else { continue };
-        for f in g.files.iter().filter(|f| f.path != kept.path && !program(f.category)) {
+        for f in g.files.iter().filter(|f| f.path != kept.path && !program(f.category) && f.links < 2) {
             let reason = format!("같은 내용의 파일이 남아요: {} (가장 최근 파일)", kept.path);
             let keep = Keep { step: 0, path: kept.path.clone(), size: g.size, hash: g.hash.clone() };
             steps.push((trash_step(f.path.clone(), g.size, "safe", reason), keep));
@@ -4166,7 +4167,7 @@ mod tests {
 
     #[test]
     fn dedupe_keeps_the_newest_copy_that_is_no_programs() {
-        let file = |path: &str, modified: i64, category: &'static str| DupFile { path: path.into(), modified, category, link_block: None, link_optin: false };
+        let file = |path: &str, modified: i64, category: &'static str| DupFile { path: path.into(), modified, links: 1, category, link_block: None, link_optin: false };
         let groups = vec![
             DupGroup {
                 size: 10 * MB,
@@ -4198,6 +4199,21 @@ mod tests {
         assert_eq!(keeps[0], Keep { step: 0, path: r"C:\Users\me\Documents\copy.bin".into(), size: 10 * MB, hash: "a".into() });
         assert_eq!((keeps[1].path.as_str(), keeps[1].hash.as_str()), (r"D:\Photos\a.jpg", "b"));
         assert!(steps.iter().all(|s| s.to.is_none()));
+    }
+
+    #[test]
+    fn dedupe_leaves_a_copy_with_other_names() {
+        let file = |path: &str, modified: i64, links: u32| DupFile { path: path.into(), modified, links, category: "media", link_block: None, link_optin: false };
+        let group = |hash: &str, files: Vec<DupFile>| DupGroup { size: 2 * MB, hash: hash.into(), files };
+        let steps = |g: DupGroup| -> Vec<(String, String)> { dedupe_steps(&[g]).into_iter().map(|(s, k)| (s.from, k.path)).collect() };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        // The linked copy is not the newest: it stays beside the one kept.
+        let g = group("a", vec![file(r"D:\b\1.mp4", 30, 1), file(r"D:\a\link.mp4", 20, 2), file(r"D:\b\2.mp4", 10, 1)]);
+        assert_eq!(steps(g), [pair(r"D:\b\2.mp4", r"D:\b\1.mp4")]);
+        // It is the newest: it is the one kept, as any newest copy.
+        let g = group("b", vec![file(r"D:\a\link.mp4", 30, 2), file(r"D:\b\1.mp4", 20, 1)]);
+        assert_eq!(steps(g), [pair(r"D:\b\1.mp4", r"D:\a\link.mp4")]);
+        assert_eq!(steps(group("c", vec![file(r"D:\a\x.mp4", 30, 2), file(r"D:\b\y.mp4", 20, 3)])), []);
     }
 
     #[test]
