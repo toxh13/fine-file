@@ -2618,7 +2618,18 @@ mod tests {
             let (job, _) = run_with(op, &sources, &dst, &[("overwrite", true), ("overwrite", true)], settings, false);
             drop(open);
             for dir in [&dst, &into] {
-                assert_eq!(fs::read_to_string(dir.join("a.pst")).ok().as_deref(), Some("old"), "{op} {}", dir.display());
+                // All that tells how it went, should what was there not be there.
+                let old = fs::read_to_string(dir.join("a.pst"));
+                let bin = t.0.join("bin");
+                let binned = if bin.exists() { names(&bin) } else { Vec::new() };
+                assert!(
+                    matches!(old.as_deref(), Ok("old")),
+                    "{op} {}: {old:?}, there: {:?}, bin: {binned:?}, job: {} {:?}",
+                    dir.display(),
+                    names(dir),
+                    job.state,
+                    job.errors
+                );
                 assert_eq!(fs::read_to_string(dir.join("free.pst")).unwrap(), "new", "{op}");
             }
             let in_the_way = reason(&io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32));
