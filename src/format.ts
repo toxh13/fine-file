@@ -92,7 +92,22 @@ export function normalizePath(p: string): string {
  * was opened with; left as it was, it means that very folder, spaces and all.
  */
 export function typedPath(text: string, given = ""): string {
-  return normalizePath(text === given ? text : text.trim());
+  if (text === given) return normalizePath(text);
+  // Explorer's "경로로 복사" puts the path in quotes.
+  return withoutDots(normalizePath(text.trim().replace(/^"([^"]*)"$/, "$1").trim()));
+}
+
+/** "D:\\a\\..\\b" as "D:\\b": "." and ".." are steps, not folders. ".." at a drive or share stays there. */
+function withoutDots(p: string): string {
+  if (!/\\\.\.?(\\|$)/.test(p)) return p;
+  const root = /^(\\\\[^\\]+\\[^\\]+|[A-Z]:)/.exec(p)?.[0];
+  if (root === undefined) return p;
+  const out: string[] = [];
+  for (const part of p.slice(root.length).split("\\")) {
+    if (part === "..") out.pop();
+    else if (part && part !== ".") out.push(part);
+  }
+  return normalizePath([root, ...out].join("\\"));
 }
 
 /** A path in one comparable form: cleaned, lower case, no trailing separator ("C:\" is "c:"). */

@@ -833,7 +833,10 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
 
   // Opening a folder leaves the name search; AI 검색's results give way to the folder too (they
   // are kept: "AI" shows them again), while with none on screen the box stays in AI mode.
+  // Goes up with every move: an address looked up meanwhile no longer counts.
+  const moves = useRef(0);
   const navigate = useCallback((to: string) => {
+    moves.current++;
     const target = normalizePath(to);
     setQuery("");
     if (modeRef.current === "ai" && aiResRef.current) setMode("name");
@@ -848,6 +851,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
 
   // Back and Forward leave search mode, like opening a folder does.
   const go = useCallback((step: number) => {
+    moves.current++;
     setNav((n) => {
       const p = n.pos + step;
       return p >= 0 && p < n.list.length ? { ...n, pos: p } : n;
@@ -1973,6 +1977,15 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     navigate(dir);
   };
 
+  // The address typed: a folder opens; a file is shown selected in its folder (it is not run).
+  const goTyped = async (to: string) => {
+    const move = ++moves.current;
+    const kind = await places.pathKind(to).catch(() => "dir" as const);
+    if (move !== moves.current) return;
+    if (kind === "file") revealFile(to);
+    else navigate(to);
+  };
+
   const openFile = (file: string) => api.open(file).catch((err) => toast(String(err), "error"));
 
   const changeView = (v: View) => {
@@ -2964,7 +2977,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
               // An empty address goes nowhere; the current folder comes back.
               setAddress(path);
               const to = typedPath(address, path);
-              if (to) navigate(to);
+              if (to) goTyped(to);
             }}
           >
             {editingAddress ? (
