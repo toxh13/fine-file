@@ -40,6 +40,8 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Room for the scrollbar always: the columns do not change with how much a folder holds. */
+  scrollbar-gutter: stable;
   position: relative;
 }
 
