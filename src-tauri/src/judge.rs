@@ -144,7 +144,7 @@ pub(crate) fn requests(engine: &str, n: usize, most: usize, body: &dyn Fn(Range<
 /// (they hold one or two), digits and other ASCII one each (Qwen reads
 /// digits one by one), other characters two, and emoji and the like four
 /// (read byte by byte).
-fn tokens(text: &str) -> usize {
+pub(crate) fn tokens(text: &str) -> usize {
     let (mut n, mut letters) = (0usize, 0usize);
     for c in text.chars() {
         if c.is_ascii_alphabetic() {
@@ -690,6 +690,12 @@ fn local_answers(questions: &[Question], content: &str) -> Value {
     json!({ "answers": answers })
 }
 
+/// Whether an Ollama error says that a request is longer than the context
+/// (older ones: "exceeds the available context size").
+pub(crate) fn says_too_long(said: &str) -> bool {
+    said.contains("context") && (said.contains("exceeds") || said.contains("prompt is longer"))
+}
+
 /// An Ollama answer that is not 2xx, in Korean. 404 is a model it does not
 /// have (or no Ollama at that address); with `model` None (a list of
 /// models asked for), only the latter. A request longer than the context
@@ -697,7 +703,7 @@ fn local_answers(questions: &[Question], content: &str) -> Value {
 pub(crate) fn local_status_error(model: Option<&str>, status: u16, body: &str) -> String {
     let said = serde_json::from_str::<Value>(body).ok().and_then(|v| v["error"].as_str().map(|m| one_line(m).chars().take(200).collect::<String>()));
     let no_model = said.as_deref().is_some_and(|m| m.contains("not found") && m.contains("model"));
-    let too_long = said.as_deref().is_some_and(|m| m.contains("exceeds") && m.contains("context"));
+    let too_long = said.as_deref().is_some_and(says_too_long);
     match model {
         Some(m) if status == 404 && no_model => format!("로컬 모델: {m} 모델이 없어요. 터미널에서 ollama pull {m} 로 모델을 받아 주세요"),
         _ if status == 404 => NOT_OLLAMA.into(),
@@ -937,6 +943,8 @@ mod tests {
         assert_eq!((&request["truncate"], &request["shift"], &request["options"]["num_predict"]), (&json!(false), &json!(false), &json!(680)));
         assert_eq!(LOCAL_ROOM, 7000);
         let refused = r#"{"error":"request (9213 tokens) exceeds the available context size (8192 tokens), try increasing it"}"#;
+        assert_eq!(local_reply("m", &qs, Ok((400, refused.into()))).unwrap_err(), LOCAL_TOO_LONG);
+        let refused = r#"{"error":"the prompt is longer than the context length currently available to the model; shorten the prompt, adjust the context length in settings, or use a model with a longer context length"}"#;
         assert_eq!(local_reply("m", &qs, Ok((400, refused.into()))).unwrap_err(), LOCAL_TOO_LONG);
     }
 

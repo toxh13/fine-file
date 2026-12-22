@@ -86,6 +86,7 @@ const BAD_PATH: &str = "경로가 올바르지 않아요 (C:\\... 처럼 드라�
 pub(crate) const CUT_OFF: &str = "AI의 답이 너무 길어 중간에 끊겼어요. 더 작은 폴더에서 다시 해 보세요";
 pub(crate) const EMPTY_ANSWER: &str = "AI의 답이 비어 있어요";
 const NOT_A_PLAN: &str = "AI의 답을 계획으로 읽을 수 없어요";
+const OLLAMA_TOO_LONG: &str = "Ollama: 보낼 내용이 이 모델이 한 번에 읽을 수 있는 양보다 길어요. 더 작은 폴더에서 하거나, 설정에서 더 긴 글을 읽는 모델을 골라 주세요";
 const BAD_OLLAMA_URL: &str = "Ollama 주소는 http:// 나 https:// 로 시작해야 해요 (예: http://localhost:11434)";
 const JUDGE_OFF: &str = "AI 판정(위험도 배지)이 꺼져 있어요. 설정에서 켜 주세요";
 
@@ -1118,6 +1119,9 @@ fn scrub_echo(text: &str, secrets: &[&str]) -> String {
 fn status_error(label: &str, status: u16, body: &str, secrets: &[&str]) -> String {
     // 401 bodies are left out: some quote part of the key.
     let detail = || api_message(body, secrets).map(|m| format!(" ({m})")).unwrap_or_default();
+    if label == "Ollama" && api_message(body, secrets).is_some_and(|m| crate::judge::says_too_long(&m)) {
+        return OLLAMA_TOO_LONG.into();
+    }
     match status {
         400 | 422 => format!("{label}: 요청을 받지 않았어요{}", detail()),
         401 => format!("{label}: 키가 올바르지 않아요. 설정에서 키를 다시 넣어 주세요"),
@@ -1417,6 +1421,25 @@ fn openai_ask(s: &AiSettings, key: &str, req: &Request) -> Result<String, String
 
 // ---- Ollama (local) ---------------------------------------------------------------------------
 
+/// Room for an answer in the context, what a model thinks before it included.
+const OLLAMA_EXPLAIN_ROOM: usize = 4096;
+const OLLAMA_PLAN_ROOM: usize = 8192;
+/// The least and the most context asked for: the least is what AI 판정 asks
+/// for (judge.rs), so one model for both is not loaded again for a short question.
+const OLLAMA_CONTEXT: (usize, usize) = (8192, 32_768);
+
+/// The context a request and its answer take (by judge.rs's estimate, on the
+/// high side, and 512 for the chat template), in steps of 4,096 so that
+/// requests much alike do not load the model again.
+fn ollama_context(req: &Request) -> usize {
+    let room = if req.schema.is_some() { OLLAMA_PLAN_ROOM } else { OLLAMA_EXPLAIN_ROOM };
+    let need = crate::judge::tokens(req.system) + crate::judge::tokens(&req.user) + 512 + room;
+    need.next_multiple_of(4096).clamp(OLLAMA_CONTEXT.0, OLLAMA_CONTEXT.1)
+}
+
+/// Ollama's own context (4,096 tokens on most PCs) would cut a longer
+/// request without a word: the one it needs is asked for, and one that still
+/// does not fit is refused (`truncate`, `shift`; `status_error` words it).
 fn ollama_body(model: &str, req: &Request) -> Value {
     let mut body = json!({
         "model": model,
@@ -1425,6 +1448,9 @@ fn ollama_body(model: &str, req: &Request) -> Value {
             { "role": "user", "content": req.user },
         ],
         "stream": false,
+        "truncate": false,
+        "shift": false,
+        "options": { "num_ctx": ollama_context(req) },
     });
     if let Some(schema) = &req.schema {
         body["format"] = schema.clone();
@@ -3339,6 +3365,40 @@ mod tests {
         let out = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}"#;
         assert!(claude_cli_text(out, false).unwrap_err().contains("Not logged in"));
         assert!(claude_cli_text("garbage", false).is_err());
+    }
+
+    /// Ollama reads a request in the context asked for, 4,096 tokens on most
+    /// PCs when none is, and cuts a longer one without a word.
+    #[test]
+    fn ollama_gets_a_context_the_request_and_its_answer_fit() {
+        let context = |req: &Request| {
+            let body = ollama_body("qwen3:8b", req);
+            assert_eq!((&body["truncate"], &body["shift"]), (&json!(false), &json!(false)));
+            body["options"]["num_ctx"].as_u64().unwrap() as usize
+        };
+        let read = |req: &Request| crate::judge::tokens(req.system) + crate::judge::tokens(&req.user);
+        let full = "파일 | 여행 사진 (12).jpg | 4.8 MB | - | 2026-10-22 | 미디어\n".repeat(400);
+        let full: String = full.chars().take(SUMMARY_CHARS).collect();
+        let plan = request_for("structure", &full).unwrap();
+        assert!(read(&plan) > 4096);
+        assert!(context(&plan) >= read(&plan) + 4096, "{} for {}", context(&plan), read(&plan));
+        // A short question asks for no more than AI 판정 does, and nothing asks for more than the most.
+        let short = request_for("explain", "항목: C:\\a.txt").unwrap();
+        assert!((4096..=8192).contains(&context(&short)));
+        let huge = request_for("structure", &"😀".repeat(SUMMARY_CHARS)).unwrap();
+        assert!(context(&huge) <= 32_768);
+    }
+
+    #[test]
+    fn ollama_says_in_korean_that_a_request_is_too_long() {
+        for said in [
+            "the prompt is longer than the context length currently available to the model; shorten the prompt, adjust the context length in settings, or use a model with a longer context length",
+            "request (9000 tokens) exceeds the available context size (4096 tokens), try increasing it",
+        ] {
+            let e = status_error("Ollama", 400, &json!({ "error": said }).to_string(), &[]);
+            assert!(e.contains("한 번에 읽을 수 있는 양보다 길어요") && !e.contains("context"), "{e}");
+        }
+        assert!(status_error("Ollama", 400, r#"{"error":"invalid options"}"#, &[]).contains("invalid options"));
     }
 
     #[test]
