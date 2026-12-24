@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { DriveInfo, LiveStatus, SyncProgress } from "./api";
-import { tip } from "./Explorer";
-import { formatSize, shown, timeAgo } from "./format";
+import { TIPS, tip } from "./Explorer";
+import { driveTip, scanned } from "./driveTip";
+import { formatSize, shown } from "./format";
 import { HELP_TIPS } from "./Help";
 import { Chevron, listKeyStopped } from "./Sidebar";
 
@@ -22,9 +23,6 @@ export const LIVE_LABEL: Record<LiveStatus["state"], string> = {
   off: "실시간 반영 꺼짐",
   error: "실시간 반영 오류",
 };
-
-/** A card's "<how> · <when>", by the index's method ("sync": a quick sync of an MFT scan). */
-const METHOD_SHORT: Record<string, string> = { mft: "MFT 스캔", sync: "동기화", walk: "일반 스캔" };
 
 /** Why a sync runs, beside "동기화 중" (a sync the user asked for needs no word). */
 const SYNC_REASON: Record<string, string> = { startup: "켤 때 자동으로", stale: "놓친 변경을 자동으로" };
@@ -163,7 +161,7 @@ export function DriveCards(p: DriveCardsProps) {
                 aria-current={p.current === d.letter ? "location" : undefined}
                 onClick={() => p.onGo(root)}
                 onMouseDown={p.middle(root)}
-                {...tip("drive")}
+                {...tip("drive", line ? driveTip(TIPS.drive, d) : undefined)}
               >
                 <div className="drive-name">
                   <span className="drive-label">
@@ -181,11 +179,7 @@ export function DriveCards(p: DriveCardsProps) {
                 <div className="usage">
                   <span className={pct > 90 ? "full" : ""} style={{ width: `${pct}%` }} />
                 </div>
-                <div className="drive-meta drive-scanned">
-                  {d.indexed
-                    ? `${METHOD_SHORT[d.method ?? ""] ?? "일반 스캔"} · ${timeAgo(d.scanned_at ?? 0)}`
-                    : "아직 스캔 안 함"}
-                </div>
+                <div className="drive-meta drive-scanned">{scanned(d)}</div>
                 {ls && (
                   <div className={`drive-meta live ${ls.state}`} title={ls.detail ?? undefined}>
                     {fullWins && !syncing ? NEEDS_FULL_LABEL : (LIVE_LABEL[ls.state] ?? ls.state)}
