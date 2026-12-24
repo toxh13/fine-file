@@ -106,6 +106,8 @@ export interface FileUsers {
   folders: number;
   /** Files and folders this account may not open: nothing is known about them. */
   skipped: number;
+  /** Links among the items asked about: what they lead to was not looked at. */
+  links: number;
   /** There were more than 2,000 files or 2,000 folders: the rest was not looked at. */
   truncated: boolean;
   /** The time was up before all was looked at; `checked` and `folders` say how much was. */

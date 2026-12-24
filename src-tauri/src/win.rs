@@ -524,7 +524,8 @@ unsafe extern "system" {
 /// tell; a process this account may not ask is left out.
 pub fn holders(path: &Path) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for name in holder_pids(path).unwrap_or_default().into_iter().filter_map(program_file) {
+    let me = std::process::id();
+    for name in holder_pids(path).unwrap_or_default().into_iter().filter(|&pid| pid != me).filter_map(program_file) {
         if !names.contains(&name) {
             names.push(name);
         }
@@ -532,8 +533,9 @@ pub fn holders(path: &Path) -> Vec<String> {
     names
 }
 
-/// The other processes with a handle on this very file or folder, or None when
-/// Windows does not tell. This process is left out: it has one while it asks.
+/// The processes with a handle on this very file or folder, or None when Windows
+/// does not tell. This one is among them when it has a handle of its own: the one
+/// it asks with here is not counted (a test in locks.rs holds that to be so).
 pub(crate) fn holder_pids(path: &Path) -> Option<Vec<u32>> {
     let file = open_to_ask(path).ok()?;
     // FILE_PROCESS_IDS_USING_FILE_INFORMATION: a ULONG count, then that many
@@ -560,8 +562,7 @@ pub(crate) fn holder_pids(path: &Path) -> Option<Vec<u32>> {
         }
     }
     let count = unsafe { *list.as_ptr().cast::<u32>() } as usize;
-    let me = std::process::id();
-    Some(list.iter().skip(1).take(count).map(|&pid| pid as u32).filter(|&pid| pid != me).collect())
+    Some(list.iter().skip(1).take(count).map(|&pid| pid as u32).collect())
 }
 
 /// `path` itself (a link as the link), opened for its attributes alone and

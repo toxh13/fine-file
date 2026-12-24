@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { headline } from "../src/lockedText.ts";
 
 const said = (over: Partial<Parameters<typeof headline>[0]>, picked = 1) =>
-  headline({ users: 0, checked: 0, folders: 0, skipped: 0, truncated: false, cut: false, ...over }, picked);
+  headline({ users: 0, checked: 0, folders: 0, skipped: 0, links: 0, truncated: false, cut: false, ...over }, picked);
 
 const PARTLY = "확인한 곳에서는 쓰는 프로그램을 찾지 못했어요";
 
@@ -24,6 +24,13 @@ test("nobody, where not all was checked, is said of what was", () => {
   assert.equal(said({ checked: 2000, folders: 1, truncated: true }), PARTLY);
   assert.equal(said({ checked: 1, skipped: 1 }, 2), PARTLY);
   assert.equal(said({ folders: 1, skipped: 1 }), PARTLY);
+});
+
+test("links left out among the items make it a partial answer", () => {
+  assert.equal(said({ checked: 1, links: 1 }, 2), PARTLY);
+  assert.equal(said({ folders: 1, links: 2 }, 3), PARTLY);
+  assert.equal(said({ users: 1, checked: 1, links: 1 }, 2), "1개 프로그램이 쓰고 있어요");
+  assert.equal(said({ links: 1 }), "링크가 가리키는 곳은 확인하지 않아요");
 });
 
 test("nothing checked says why", () => {

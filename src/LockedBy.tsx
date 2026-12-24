@@ -104,6 +104,11 @@ export function LockedBy({ paths, onClose }: { paths: string[]; onClose(): void 
         {answer !== null && answer.skipped > 0 && (looked || users.length > 0) && (
           <p className="v06-note">열 수 없는 항목 {answer.skipped.toLocaleString()}개는 확인하지 못했어요. 이 계정에 권한이 없는 항목 등이에요.</p>
         )}
+        {answer !== null && answer.links > 0 && (looked || users.length > 0) && (
+          <p className="v06-note">
+            고른 항목 중 링크 {answer.links.toLocaleString()}개는 확인하지 않았어요. 링크가 가리키는 파일이나 폴더를 직접 골라 주세요.
+          </p>
+        )}
         <p className="v06-note">
           관리자 권한으로 실행한 프로그램은 나오지 않을 수 있어요.
         </p>
