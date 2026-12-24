@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JobInfo } from "../src/api.ts";
-import { activeJobs, driveUse, jobLine, newestOnly, nextIndex } from "../src/tray/summary.ts";
+import { SLOW, activeJobs, driveUse, earlyEnter, jobLine, newestOnly, nextIndex, notOpened, within } from "../src/tray/summary.ts";
 
 const job = (over: Partial<JobInfo>): JobInfo => ({
   id: 1,
@@ -74,4 +74,38 @@ test("the arrows stop at the ends", () => {
   assert.equal(nextIndex("PageDown", 0, 3), 2);
   assert.equal(nextIndex("a", 0, 3), null);
   assert.equal(nextIndex("ArrowDown", 0, 0), null);
+});
+
+test("an Enter before the results opens the first result of that very text, once", () => {
+  const early = earlyEnter();
+  assert.equal(early.take("bud"), null);
+  early.press("bud", true);
+  // The list of the text before comes in late: not what was asked for.
+  assert.equal(early.take("bu"), null);
+  assert.deepEqual(early.take("bud"), { inWindow: true });
+  assert.equal(early.take("bud"), null);
+});
+
+test("an early Enter is forgotten when the text changes or the panel closes", () => {
+  const early = earlyEnter();
+  early.press("bud", false);
+  early.forget();
+  assert.equal(early.take("bud"), null);
+});
+
+test("an answer that takes long is told from one that comes", async () => {
+  assert.equal(await within(Promise.resolve("dir"), 50), "dir");
+  assert.equal(await within(new Promise(() => {}), 5), SLOW);
+  await assert.rejects(within(Promise.reject(new Error("no")), 50));
+});
+
+test("a recent folder is taken off the list only when it is known to be gone", () => {
+  assert.deepEqual(notOpened("D:\\work\\a", false), {
+    drop: true,
+    text: '"a" 폴더가 없어졌거나 옮겨졌어요. 목록에서 뺐어요',
+  });
+  // A share that is away answers "gone" too, late or at once.
+  const away = { drop: false, text: '"a" 폴더를 열지 못했어요. 드라이브나 네트워크 연결을 확인해 주세요' };
+  assert.deepEqual(notOpened("Z:\\a", true), away);
+  assert.deepEqual(notOpened("\\\\nas\\share\\a", false), away);
 });

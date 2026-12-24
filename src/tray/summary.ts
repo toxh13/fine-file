@@ -1,6 +1,7 @@
 // What the tray card and the quick panel say, and which answer they believe. Only modules without
 // Tauri are imported, so Node's own test runner can run it (tests/).
 import type { DriveInfo, JobInfo } from "../api";
+import { folderTitle, shown } from "../format.ts";
 import { isActive, progress } from "../jobs.ts";
 
 const DOING: Record<JobInfo["op"], string> = {
@@ -48,4 +49,42 @@ export function nextIndex(key: string, at: number, count: number, page = 8): num
   const step = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page }[key];
   if (step === undefined || count === 0) return null;
   return Math.max(0, Math.min(count - 1, at + step));
+}
+
+/** What `within` says when the answer is not there in time. */
+export const SLOW = "slow";
+
+/** What `work` comes to, or SLOW after `ms`. It goes on all the same. */
+export function within<T>(work: Promise<T>, ms: number): Promise<T | typeof SLOW> {
+  return Promise.race([work, new Promise<typeof SLOW>((r) => setTimeout(() => r(SLOW), ms))]);
+}
+
+/** An Enter pressed before the results of the text are there. It counts for that very text, once. */
+export function earlyEnter() {
+  let pressed: { text: string; inWindow: boolean } | null = null;
+  return {
+    press: (text: string, inWindow: boolean) => {
+      pressed = { text, inWindow };
+    },
+    forget: () => {
+      pressed = null;
+    },
+    take: (text: string): { inWindow: boolean } | null => {
+      if (pressed?.text !== text) return null;
+      const { inWindow } = pressed;
+      pressed = null;
+      return { inWindow };
+    },
+  };
+}
+
+/**
+ * What is said of a recent folder that was not found, and whether it leaves the list. A network
+ * share that is away is "gone" to Windows too, after a long wait or at once: those stay.
+ */
+export function notOpened(path: string, slow: boolean): { drop: boolean; text: string } {
+  const name = `"${shown(folderTitle(path))}" 폴더`;
+  return slow || path.startsWith("\\\\")
+    ? { drop: false, text: `${name}를 열지 못했어요. 드라이브나 네트워크 연결을 확인해 주세요` }
+    : { drop: true, text: `${name}가 없어졌거나 옮겨졌어요. 목록에서 뺐어요` };
 }

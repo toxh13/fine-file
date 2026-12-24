@@ -4,10 +4,12 @@ import { driveKey, folderTitle, parentOf, shown } from "../format";
 import { isLetter } from "../page";
 import { dropRecent, readRecent } from "../recent";
 import { DriveName, DriveUse, readDrives, readJobs, readPlan, start, useLive, useOnScreen } from "./shared";
-import { PLAN_LINE, activeJobs, jobLine, newestOnly, nextIndex } from "./summary";
+import { PLAN_LINE, SLOW, activeJobs, earlyEnter, jobLine, newestOnly, nextIndex, notOpened, within } from "./summary";
 
 /** After the last key, before the search runs. */
 const TYPING = 120;
+/** A folder that takes longer to answer (a share that is away) is said to be waited for. */
+const PATIENCE = 400;
 /** Results listed; the window finds them all. */
 const MOST = 50;
 
@@ -40,12 +42,17 @@ function Quick() {
   const [found, setFound] = useState<Found | null>(null);
   const [at, setAt] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
+  // The folder that is being opened, once that takes long.
+  const [waiting, setWaiting] = useState<string | null>(null);
   const [recent, setRecent] = useState(readRecent);
   const box = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const searches = useRef(newestOnly());
   // Each opening asks its own questions: one still out when the panel closes opens nothing later.
   const opening = useRef(newestOnly());
+  const early = useRef(earlyEnter());
+  /** Asks for the text in the box at once, if that was not done yet. */
+  const searchNow = useRef(() => {});
 
   const drives = useLive(readDrives, on);
   const jobs = useLive(readJobs, on);
@@ -55,10 +62,12 @@ function Quick() {
   const fresh = useCallback(() => {
     searches.current.next();
     opening.current.next();
+    early.current.forget();
     setQuery("");
     setFound(null);
     setAt(0);
     setProblem(null);
+    setWaiting(null);
     setRecent(readRecent());
     box.current?.focus();
   }, []);
@@ -89,7 +98,10 @@ function Quick() {
       setFound(null);
       return;
     }
-    const t = setTimeout(() => {
+    let asked = false;
+    const search = () => {
+      if (asked) return;
+      asked = true;
       api.search(text, null, MOST).then(
         (result) => {
           if (!searches.current.is(n)) return;
@@ -98,11 +110,24 @@ function Quick() {
             return { query: text, result };
           });
           setProblem(null);
+          const enter = early.current.take(text);
+          if (enter && result.items[0]) void openEntry(result.items[0], enter.inWindow);
         },
-        (e) => searches.current.is(n) && setProblem(String(e)),
+        (e) => {
+          if (!searches.current.is(n)) return;
+          early.current.forget();
+          // Enter asks again.
+          asked = false;
+          setProblem(String(e));
+        },
       );
-    }, TYPING);
-    return () => clearTimeout(t);
+    };
+    const t = setTimeout(search, TYPING);
+    searchNow.current = search;
+    return () => {
+      clearTimeout(t);
+      searchNow.current = () => {};
+    };
   }, [text, indexed]);
 
   const items = found?.result.items ?? [];
@@ -118,11 +143,15 @@ function Quick() {
   /** Runs what opens something; what goes wrong is said here, and the panel stays. */
   const attempt = async (work: (asked: () => boolean) => Promise<unknown>) => {
     const n = opening.current.next();
+    early.current.forget();
     setProblem(null);
+    setWaiting(null);
     try {
       await work(() => opening.current.is(n));
     } catch (e) {
       if (opening.current.is(n)) setProblem(String(e));
+    } finally {
+      if (opening.current.is(n)) setWaiting(null);
     }
   };
 
@@ -135,12 +164,18 @@ function Quick() {
 
   const openRecent = (path: string) =>
     attempt(async (asked) => {
-      const kind = await places.pathKind(path);
+      const answer = places.pathKind(path);
+      const slow = (await within(answer, PATIENCE)) === SLOW;
+      if (!asked()) return;
+      if (slow) setWaiting(`"${shown(folderTitle(path))}" 폴더를 여는 중이에요…`);
+      const kind = await answer;
       if (!asked()) return;
       if (kind === "dir") return resident.showMain(path);
+      const { drop, text } = notOpened(path, slow);
+      setProblem(text);
+      if (!drop) return;
       dropRecent(path);
       setRecent(readRecent());
-      setProblem(`"${shown(folderTitle(path))}" 폴더가 없어졌거나 옮겨졌어요. 목록에서 뺐어요`);
       // The row that had the focus is gone.
       box.current?.focus();
     });
@@ -205,8 +240,12 @@ function Quick() {
     const inBox = ev.target === box.current;
     if (inBox && ev.key === "Enter") {
       ev.preventDefault();
-      // Only what was found for the text as it is now: never something not seen yet.
-      if (!ev.repeat && found?.query === text && items[sel]) void openEntry(items[sel], ev.ctrlKey);
+      if (ev.repeat || !text) return;
+      // The list shown may still be of the text before: then the first result of this one, once it is there.
+      if (found?.query !== text) {
+        early.current.press(text, ev.ctrlKey);
+        searchNow.current();
+      } else if (items[sel]) void openEntry(items[sel], ev.ctrlKey);
       return;
     }
     if (inBox && found) {
@@ -227,13 +266,15 @@ function Quick() {
   const active = useMemo(() => activeJobs(jobs.value ?? []), [jobs.value]);
   const openWindow = () => void attempt(() => resident.showMain(null));
 
-  const status = !found
-    ? ""
-    : noDrive
-      ? "아직 스캔한 드라이브가 없어요"
-      : items.length === 0
-        ? "찾은 항목이 없어요"
-        : `${found.result.total.toLocaleString()}개를 찾았어요`;
+  const status =
+    waiting ??
+    (!found
+      ? ""
+      : noDrive
+        ? "아직 스캔한 드라이브가 없어요"
+        : items.length === 0
+          ? "찾은 항목이 없어요"
+          : `${found.result.total.toLocaleString()}개를 찾았어요`);
 
   return (
     <div ref={panel} className="quick" onKeyDown={onKeyDown}>
@@ -245,6 +286,10 @@ function Quick() {
           value={query}
           onChange={(ev) => {
             setQuery(ev.target.value);
+            early.current.forget();
+            // Nor does a folder still being waited for open over what is typed now.
+            opening.current.next();
+            setWaiting(null);
             // What went wrong was about the text before.
             setProblem(null);
           }}
@@ -262,6 +307,11 @@ function Quick() {
       <div className="sr-only" role="status">
         {status}
       </div>
+      {waiting && (
+        <div className="quick-waiting" aria-hidden="true">
+          {waiting}
+        </div>
+      )}
       {problem && (
         <div className="quick-problem" role="alert">
           {problem}
