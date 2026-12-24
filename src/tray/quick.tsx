@@ -4,7 +4,7 @@ import { driveKey, folderTitle, parentOf, shown } from "../format";
 import { isLetter } from "../page";
 import { dropRecent, readRecent } from "../recent";
 import { DriveName, DriveUse, readDrives, readJobs, readPlan, start, useLive, useOnScreen } from "./shared";
-import { PLAN_LINE, SLOW, activeJobs, earlyEnter, jobLine, newestOnly, nextIndex, notOpened, within } from "./summary";
+import { PLAN_LINE, SLOW, activeJobs, boxKey, earlyEnter, jobLine, newestOnly, nextIndex, notOpened, within } from "./summary";
 
 /** After the last key, before the search runs. */
 const TYPING = 120;
@@ -248,11 +248,11 @@ function Quick() {
       } else if (items[sel]) void openEntry(items[sel], ev.ctrlKey);
       return;
     }
-    if (inBox && found) {
-      const to = nextIndex(ev.key, sel, items.length);
+    if (inBox && text) {
+      const to = boxKey(ev.key, text, found?.query ?? null, sel, items.length);
       if (to === null) return;
       ev.preventDefault();
-      setAt(to);
+      if (to !== "stay") setAt(to);
       return;
     }
     if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;

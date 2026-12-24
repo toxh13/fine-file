@@ -315,6 +315,7 @@ test("small buttons are at least 24px high (WCAG 2.5.8)", () => {
   // The buttons fill it, inside a border of 1px.
   assert.ok(px(rule(css, ".search-mode")) >= 26);
   for (const s of [".side-more", ".tab-close", ".details-copy"]) assert.ok(parseFloat(rule(css, s).width) >= 24, s);
+  assert.ok(parseFloat(rule(css, ".drive-actions .scan.more")["min-width"]) >= 24, "a drive's ▾ is one narrow sign");
   assert.ok(px(rule(read(TRAY), ".plain")) >= 24 && px(rule(read(TRAY), ".quick-foot button")) >= 24);
 });
 

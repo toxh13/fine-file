@@ -51,6 +51,17 @@ export function nextIndex(key: string, at: number, count: number, page = 8): num
   return Math.max(0, Math.min(count - 1, at + step));
 }
 
+/**
+ * What a key does in the search box while `text` is typed (trimmed) and the list is that of the
+ * text `listed` (null: none yet): the row to go to; "stay" when the list is not this text's, so
+ * that the focus leaves the box for no button Enter would press; null when it is not the list's.
+ */
+export function boxKey(key: string, text: string, listed: string | null, at: number, count: number): number | "stay" | null {
+  if (!text || nextIndex(key, 0, 1) === null) return null;
+  if (listed !== text) return "stay";
+  return nextIndex(key, at, count) ?? "stay";
+}
+
 /** What `within` says when the answer is not there in time. */
 export const SLOW = "slow";
 

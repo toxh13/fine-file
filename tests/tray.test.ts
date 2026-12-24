@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JobInfo } from "../src/api.ts";
-import { SLOW, activeJobs, driveUse, earlyEnter, jobLine, newestOnly, nextIndex, notOpened, within } from "../src/tray/summary.ts";
+import { SLOW, activeJobs, boxKey, driveUse, earlyEnter, jobLine, newestOnly, nextIndex, notOpened, within } from "../src/tray/summary.ts";
 
 const job = (over: Partial<JobInfo>): JobInfo => ({
   id: 1,
@@ -108,4 +108,16 @@ test("a recent folder is taken off the list only when it is known to be gone", (
   const away = { drop: false, text: '"a" 폴더를 열지 못했어요. 드라이브나 네트워크 연결을 확인해 주세요' };
   assert.deepEqual(notOpened("Z:\\a", true), away);
   assert.deepEqual(notOpened("\\\\nas\\share\\a", false), away);
+});
+
+test("with text typed the arrows stay in the box until its own results are there", () => {
+  for (const key of ["ArrowDown", "ArrowUp", "PageDown"]) {
+    assert.equal(boxKey(key, "ab", null, -1, 0), "stay", "no results yet");
+    assert.equal(boxKey(key, "ab", "a", 2, 9), "stay", "those of the text before");
+    assert.equal(boxKey(key, "ab", "ab", -1, 0), "stay", "nothing found");
+    assert.equal(boxKey(key, "", null, -1, 0), null, "nothing typed: on to the buttons");
+  }
+  assert.equal(boxKey("ArrowDown", "ab", "ab", 2, 9), 3);
+  assert.equal(boxKey("ArrowUp", "ab", "ab", 2, 9), 1);
+  assert.equal(boxKey("x", "ab", null, -1, 0), null);
 });
