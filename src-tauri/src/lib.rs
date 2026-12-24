@@ -1738,7 +1738,7 @@ pub fn run() {
             resident::setup(app.handle())?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(resident::guarded(tauri::generate_handler![
             app_info,
             get_drives,
             load_cached,
@@ -1833,7 +1833,7 @@ pub fn run() {
             resident::card_height,
             resident::hotkey_recording,
             who_uses,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
     app.run(|app, event| match event {

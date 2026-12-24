@@ -25,6 +25,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{fs, io};
+use tauri::ipc::Invoke;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, Resource, ResourceId, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -96,6 +97,44 @@ const UNREAD_SETTINGS: &str = "바꾼 설정은 저장하지 않았어요. fine-
 const UNREAD_HOTKEY: &str = "단축키는 켜지 않았어요. fine-file을 완전히 끄고 다시 켜 주세요";
 const NO_TRAY: &str = "알림 영역에 아이콘이 없어서 창을 숨기지 않았어요";
 const NOT_MAIN: &str = "이 화면에서는 할 수 없는 일이에요";
+
+/// The app's commands each popup may call: those its page uses, no other
+/// (tests/commands.test.ts keeps the two the same). The main window may call all.
+const CARD_COMMANDS: &[&str] = &["card_height", "get_drives", "jobs", "plan_running"];
+const QUICK_COMMANDS: &[&str] = &[
+    "get_drives",
+    "hide_quick",
+    "jobs",
+    "live_status",
+    "open_path",
+    "open_settings",
+    "path_kind",
+    "plan_running",
+    "quit_app",
+    "search",
+    "show_main",
+    "sync_drive",
+];
+
+fn may_call(label: &str, command: &str) -> bool {
+    match label {
+        MAIN => true,
+        CARD => CARD_COMMANDS.contains(&command),
+        QUICK => QUICK_COMMANDS.contains(&command),
+        _ => false,
+    }
+}
+
+/// `commands`, each only for the windows that may call it.
+pub fn guarded(commands: impl Fn(Invoke) -> bool + Send + Sync + 'static) -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if may_call(invoke.message.webview_ref().label(), invoke.message.command()) {
+            return commands(invoke);
+        }
+        invoke.resolver.reject(NOT_MAIN);
+        true
+    }
+}
 
 // ---- app.json --------------------------------------------------------------------
 
@@ -1529,6 +1568,18 @@ mod tests {
         let why = load_patiently(&file).unwrap_err();
         assert!(why.contains("권한") && !why.contains(UNREAD_BUSY), "{why}");
         assert!(began.elapsed() < READ_AGAIN, "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn the_popups_call_no_more_than_their_own_commands() {
+        for command in ["trash_paths", "delete_forever", "plan_execute", "app_settings_set"] {
+            assert!(may_call(MAIN, command));
+            for label in [CARD, QUICK, "other"] {
+                assert!(!may_call(label, command), "{label}: {command}");
+            }
+        }
+        assert!(may_call(CARD, "card_height") && !may_call(QUICK, "card_height"));
+        assert!(may_call(QUICK, "quit_app") && !may_call(CARD, "quit_app"));
     }
 
     #[test]
