@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type FileUsers } from "./api";
 import { Dialog } from "./Duplicates";
 import { shown } from "./format";
+import { headline } from "./lockedText";
 
 /** Files, and folders, looked at for one question (MOST_FILES and MOST_FOLDERS in locks.rs). */
 const MOST = (2000).toLocaleString();
@@ -53,17 +54,6 @@ export function LockedBy({ paths, onClose }: { paths: string[]; onClose(): void 
   ]
     .filter(Boolean)
     .join(", ");
-  const nobody =
-    answer &&
-    !users.length &&
-    (answer.checked
-      ? "지금 이 파일을 쓰는 프로그램이 없어요"
-      : answer.skipped
-        ? "열 수 없는 항목이라 어떤 프로그램이 쓰는지 확인하지 못했어요"
-        : answer.folders
-          ? "지금 이 폴더를 쓰는 프로그램이 없어요"
-          : "링크가 가리키는 곳은 확인하지 않아요");
-
   return (
     <Dialog className="v04-dialog locked-by" title="사용 중인 프로그램 찾기" onClose={onClose} onBackdrop={onClose}>
       <div className="dlg-head">
@@ -82,7 +72,7 @@ export function LockedBy({ paths, onClose }: { paths: string[]; onClose(): void 
           </div>
         )}
         <div className="locked-state" role="status">
-          {checking ? "확인하는 중…" : users.length ? `${users.length.toLocaleString()}개 프로그램이 쓰고 있어요` : nobody}
+          {checking ? "확인하는 중…" : answer && headline({ ...answer, users: users.length }, paths.length)}
         </div>
         {users.length > 0 && (
           <ul className="locked-users" aria-label="사용 중인 프로그램" aria-busy={checking}>
@@ -103,7 +93,7 @@ export function LockedBy({ paths, onClose }: { paths: string[]; onClose(): void 
             나머지를 쓰는 프로그램은 나오지 않아요.
           </p>
         )}
-        {answer?.cut && (
+        {answer?.cut && looked && (
           <p className="v06-note">
             <b>
               시간이 오래 걸려서 {looked}까지만 확인했어요.
@@ -111,7 +101,7 @@ export function LockedBy({ paths, onClose }: { paths: string[]; onClose(): void 
             나머지를 쓰는 프로그램은 나오지 않아요.
           </p>
         )}
-        {answer !== null && answer.skipped > 0 && (answer.checked > 0 || users.length > 0) && (
+        {answer !== null && answer.skipped > 0 && (looked || users.length > 0) && (
           <p className="v06-note">열 수 없는 항목 {answer.skipped.toLocaleString()}개는 확인하지 못했어요. 이 계정에 권한이 없는 항목 등이에요.</p>
         )}
         <p className="v06-note">

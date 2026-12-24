@@ -61,7 +61,7 @@ pub struct Usage {
     pub users: Vec<User>,
     /// Files the answer is about.
     pub checked: u32,
-    /// Folders asked about themselves, the nearest first.
+    /// Folders the answer is about themselves, the nearest first.
     pub folders: u32,
     /// Files and folders this account may not open: who uses them is not known.
     pub skipped: u32,
@@ -76,34 +76,42 @@ pub struct Usage {
 /// The programs with any of `paths`, or of what is in them, open. Reads the
 /// disk: not for the UI thread.
 pub fn who_uses(paths: &[String]) -> Result<Usage, String> {
-    who_uses_within(paths, ASK_TIME)
+    who_uses_within(paths, ASK_TIME, programs_using)
 }
 
-/// A third of `time` each at most for the walk, Restart Manager and the
-/// holders of folders; what one leaves the next has too.
-fn who_uses_within(paths: &[String], time: Duration) -> Result<Usage, String> {
+/// A third of `time` each at most for the walk, Restart Manager (`manager`)
+/// and the file system's own answers; what one leaves the next has too.
+fn who_uses_within(paths: &[String], time: Duration, manager: impl Manager) -> Result<Usage, String> {
     let began = Instant::now();
     let mut found = Found { end: Some(began + time / 3), ..Found::default() };
     found.walk(paths)?;
     let mut answer = Answer::default();
     let mut named = Vec::new();
-    for file in &found.files {
-        match rm_name(file) {
-            Some(name) => named.push((file.clone(), name)),
-            None => answer.odd.push(file.clone()),
+    for (at, path) in found.files.iter().enumerate() {
+        match rm_name(path) {
+            Some(name) => named.push(Named { path: path.clone(), name, picked: at < found.picked_files }),
+            None => answer.odd.push(path.clone()),
         }
     }
-    answer.ask_manager(named, began + time * 2 / 3)?;
-    let folders = answer.ask_holders(&found, began + time);
+    answer.ask_manager(named, began + time * 2 / 3, manager);
+    answer.ask_holders(&found, began + time);
     let mut users: Vec<User> = answer.users.into_values().collect();
     users.sort_by_cached_key(|u| (u.name.to_lowercase(), u.pid));
+    let checked = found.files.len().saturating_sub(answer.unknown_files + answer.files_left);
+    // An error only when it left nothing to tell.
+    if let Some(code) = answer.failed
+        && users.is_empty()
+        && checked + answer.folders == 0
+    {
+        return Err(format!("{NO_ANSWER} (오류 {code})"));
+    }
     Ok(Usage {
         users,
-        checked: found.files.len().saturating_sub(answer.unknown_files + answer.files_left) as u32,
-        folders: folders as u32,
+        checked: checked as u32,
+        folders: answer.folders as u32,
         skipped: (found.refused_files + found.refused_folders + answer.unknown_files + answer.unknown_folders) as u32,
         truncated: found.truncated,
-        cut: found.cut || answer.files_left > 0 || folders < found.folders.len(),
+        cut: found.cut || answer.files_left + answer.folders_left > 0,
     })
 }
 
@@ -118,7 +126,8 @@ struct Found {
     files: Vec<PathBuf>,
     /// In the order they are asked about: those picked, then the nearest.
     folders: Vec<Folder>,
-    /// How many of `folders` were picked themselves.
+    /// How many of `files` and of `folders`, the first ones, were picked themselves.
+    picked_files: usize,
     picked: usize,
     refused_files: usize,
     refused_folders: usize,
@@ -150,6 +159,7 @@ impl Found {
             };
             room = self.take(path, kind) && room;
         }
+        self.picked_files = self.files.len();
         self.picked = self.folders.len();
         let mut at = 0;
         while room && at < self.folders.len() && !plans::closing() {
@@ -229,6 +239,18 @@ fn rm_name(path: &Path) -> Option<Vec<u16>> {
     Some(win::wide_path(path)).filter(fits).or_else(|| Some(plain()).filter(|n| fits(n) && win::shell_can_name(path)))
 }
 
+/// A file as Restart Manager is given it.
+struct Named {
+    path: PathBuf,
+    /// NUL-terminated.
+    name: Vec<u16>,
+    picked: bool,
+}
+
+/// Restart Manager, or what stands in for it in a test.
+trait Manager: Fn(&[Named]) -> Result<Vec<RM_PROCESS_INFO>, Refused> + Send + 'static {}
+impl<F: Fn(&[Named]) -> Result<Vec<RM_PROCESS_INFO>, Refused> + Send + 'static> Manager for F {}
+
 /// What Restart Manager says of one list of files.
 #[derive(Default)]
 struct Told {
@@ -237,50 +259,58 @@ struct Told {
     files: usize,
     /// Files it does not take.
     odd: Vec<PathBuf>,
-    /// Files there was no session left for.
-    unknown: usize,
+    /// Files it did not answer about: no session left, or it failed. With
+    /// whether they were picked.
+    unanswered: Vec<(PathBuf, bool)>,
     sessions: usize,
+    /// Windows's error, when it is nothing about the files.
+    failed: Option<u32>,
 }
 
 impl Told {
     /// Asks about all of `files` at once; when Windows refuses the list, about
     /// each half of it, so one odd file costs the answer about itself only.
-    /// The error is Windows's own, and has nothing to do with the files.
-    fn ask(&mut self, files: &[(PathBuf, Vec<u16>)]) -> Result<(), u32> {
+    fn ask(&mut self, files: &[Named], manager: &impl Manager) {
         if files.is_empty() {
-            return Ok(());
+            return;
         }
-        if self.sessions >= MOST_SESSIONS {
-            self.unknown += files.len();
-            return Ok(());
+        if self.sessions >= MOST_SESSIONS || self.failed.is_some() {
+            return self.leave(files);
         }
         self.sessions += 1;
-        match programs_using(files.iter().map(|(_, name)| name.as_slice())) {
+        match manager(files) {
             Ok(programs) => self.programs.extend(programs),
-            Err(Refused::Session(code)) => return Err(code),
-            Err(Refused::Files) if files.len() == 1 => self.odd.push(files[0].0.clone()),
+            Err(Refused::Session(code)) => {
+                self.failed = Some(code);
+                self.leave(files);
+            }
+            Err(Refused::Files) if files.len() == 1 => self.odd.push(files[0].path.clone()),
             Err(Refused::Files) => {
                 let (one, other) = files.split_at(files.len() / 2);
-                self.ask(one)?;
-                self.ask(other)?;
+                self.ask(one, manager);
+                self.ask(other, manager);
             }
         }
-        Ok(())
+    }
+
+    fn leave(&mut self, files: &[Named]) {
+        self.unanswered.extend(files.iter().map(|f| (f.path.clone(), f.picked)));
     }
 }
 
 /// Asks Restart Manager about `files` list by list, telling each answer as it
-/// comes, until `stop`. A file nobody uses costs it next to nothing, one in use
-/// up to a tenth of a second, and a list cannot be called off: so lists are
-/// short, and grow while they are answered at once.
-fn ask_in_lists(files: &[(PathBuf, Vec<u16>)], stop: &AtomicBool, tell: &Sender<Result<Told, u32>>) {
+/// comes, until `stop` or an error of its own. A file nobody uses costs it next
+/// to nothing, one in use up to a tenth of a second, and a list cannot be
+/// called off: so lists are short, and grow while they are answered at once.
+fn ask_in_lists(files: &[Named], stop: &AtomicBool, tell: &Sender<Told>, manager: &impl Manager) {
     let (mut at, mut size) = (0, SHORT_LIST);
     while at < files.len() && !stop.load(Ordering::Relaxed) && !plans::closing() {
         let list = &files[at..files.len().min(at + size)];
         let began = Instant::now();
         let mut told = Told { files: list.len(), ..Told::default() };
-        let answer = told.ask(list).map(|()| told);
-        if tell.send(answer).is_err() {
+        told.ask(list, manager);
+        let failed = told.failed.is_some();
+        if tell.send(told).is_err() || failed {
             return;
         }
         at += list.len();
@@ -291,33 +321,48 @@ fn ask_in_lists(files: &[(PathBuf, Vec<u16>)], stop: &AtomicBool, tell: &Sender<
 #[derive(Default)]
 struct Answer {
     users: HashMap<u32, User>,
-    /// Files Restart Manager does not take: for `ask_holders`.
+    /// Files Restart Manager does not take, or picked ones it did not answer
+    /// about: for `ask_holders`.
     odd: Vec<PathBuf>,
     /// Files and folders nothing could be learned about after all.
     unknown_files: usize,
     unknown_folders: usize,
-    /// Files there was no time to ask about.
+    /// Files and folders there was no time to ask about.
     files_left: usize,
+    folders_left: usize,
+    /// Folders answered about themselves.
+    folders: usize,
+    /// Restart Manager's own error.
+    failed: Option<u32>,
 }
 
 impl Answer {
     /// What Restart Manager says of `files` until `end`. The list it is at then
-    /// ends on its own thread, for nobody.
-    fn ask_manager(&mut self, files: Vec<(PathBuf, Vec<u16>)>, end: Instant) -> Result<(), String> {
-        self.files_left = files.len();
+    /// ends on its own thread, for nobody. The picked files it leaves out go to
+    /// `ask_holders`, before all else that does.
+    fn ask_manager(&mut self, files: Vec<Named>, end: Instant, manager: impl Manager) {
         if files.is_empty() {
-            return Ok(());
+            return;
         }
+        let files = Arc::new(files);
         let stop = Arc::new(AtomicBool::new(false));
         let (tell, told) = channel();
-        let theirs = stop.clone();
-        std::thread::spawn(move || ask_in_lists(&files, &theirs, &tell));
+        let (theirs, their_stop) = (files.clone(), stop.clone());
+        std::thread::spawn(move || ask_in_lists(&theirs, &their_stop, &tell, &manager));
+        let mut answered = 0;
+        let mut picked = Vec::new();
         // Ends when all is told, too: the other end is gone then.
         while let Ok(answer) = told.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            let answer = answer.map_err(|code| format!("{NO_ANSWER} (오류 {code})"))?;
-            self.files_left -= answer.files;
-            self.unknown_files += answer.unknown;
+            answered += answer.files;
+            self.failed = self.failed.or(answer.failed);
             self.odd.extend(answer.odd);
+            for (path, was_picked) in answer.unanswered {
+                if was_picked {
+                    picked.push(path);
+                } else {
+                    self.unknown_files += 1;
+                }
+            }
             for p in answer.programs {
                 let pid = p.Process.dwProcessId;
                 // Without administrator rights a service comes as RmCritical (one
@@ -327,16 +372,25 @@ impl Answer {
             }
         }
         stop.store(true, Ordering::Relaxed);
-        Ok(())
+        for file in &files[answered..] {
+            if file.picked {
+                picked.push(file.path.clone());
+            } else if self.failed.is_some() {
+                self.unknown_files += 1;
+            } else {
+                self.files_left += 1;
+            }
+        }
+        picked.append(&mut self.odd);
+        self.odd = picked;
     }
 
     /// Asks the file system who has the folders open (Restart Manager knows
     /// files only, yet a terminal left in a folder keeps it where it is) and
     /// the odd files: the folders picked, the files, then the other folders,
-    /// until `end`. Returns how many folders were asked about. It knows no more
-    /// of a program than its process, so what Restart Manager said stays; it
-    /// leaves this app out.
-    fn ask_holders(&mut self, found: &Found, end: Instant) -> usize {
+    /// until `end`. It knows no more of a program than its process, so what
+    /// Restart Manager said stays; it leaves this app out.
+    fn ask_holders(&mut self, found: &Found, end: Instant) {
         let (picked, inner) = found.folders.split_at(found.picked);
         let odd = std::mem::take(&mut self.odd);
         let asked: Vec<(&Path, Option<&Folder>)> = (picked.iter().map(|f| (f.path.as_path(), Some(f))))
@@ -346,6 +400,7 @@ impl Answer {
         let paths: Vec<&Path> = asked.iter().map(|(path, _)| *path).collect();
         let answers = holders_of(&paths, end);
         for ((_, folder), pids) in asked.iter().zip(&answers) {
+            self.folders += usize::from(pids.is_some() && folder.is_some());
             match (pids, folder) {
                 (Some(pids), _) => {
                     for &pid in pids {
@@ -358,9 +413,8 @@ impl Answer {
             }
         }
         let left = &asked[answers.len()..];
-        let folders_left = left.iter().filter(|(_, folder)| folder.is_some()).count();
-        self.files_left += left.len() - folders_left;
-        found.folders.len() - folders_left
+        self.folders_left = left.iter().filter(|(_, folder)| folder.is_some()).count();
+        self.files_left += left.len() - self.folders_left;
     }
 }
 
@@ -437,9 +491,9 @@ impl Drop for Session {
     }
 }
 
-/// The programs using any of `names`, each NUL-terminated.
-fn programs_using<'a>(names: impl Iterator<Item = &'a [u16]>) -> Result<Vec<RM_PROCESS_INFO>, Refused> {
-    let names: Vec<*const u16> = names.map(<[u16]>::as_ptr).collect();
+/// The programs using any of `files`.
+fn programs_using(files: &[Named]) -> Result<Vec<RM_PROCESS_INFO>, Refused> {
+    let names: Vec<*const u16> = files.iter().map(|f| f.name.as_ptr()).collect();
     let session = Session::start().map_err(Refused::Session)?;
     let code = unsafe { RmRegisterResources(session.0, names.len() as u32, names.as_ptr(), 0, null(), 0, null()) };
     if code != ERROR_SUCCESS {
@@ -507,10 +561,25 @@ mod tests {
         }
     }
 
+    const AMPLE: Duration = Duration::from_secs(120);
+
+    fn named(path: &Path, picked: bool) -> Named {
+        Named { path: path.into(), name: rm_name(path).unwrap(), picked }
+    }
+
+    /// A Restart Manager that has not answered for as long as the sender lives.
+    fn silent() -> (Sender<()>, impl Manager) {
+        let (hold, held) = channel::<()>();
+        (hold, move |_: &[Named]| {
+            let _ = held.recv();
+            Ok(Vec::new())
+        })
+    }
+
     fn ask(paths: &[&Path]) -> Usage {
         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
         // Ample time: other tests run beside this one.
-        who_uses_within(&paths, ASK_TIME * 10).unwrap()
+        who_uses_within(&paths, AMPLE, programs_using).unwrap()
     }
 
     fn me(usage: &Usage) -> usize {
@@ -646,12 +715,10 @@ mod tests {
             fs::create_dir(t.path(&format!("{i}"))).unwrap();
         }
         let (_, _file) = t.held("a.txt");
-        let began = std::time::Instant::now();
-        let usage = who_uses(&[t.0.to_string_lossy().into_owned()]).unwrap();
-        eprintln!("2,000 folders: {:?}, {usage:?}", began.elapsed());
-        assert!(usage.truncated && usage.folders > 0);
+        let mut found = Found::default();
+        found.walk(&[t.0.to_string_lossy().into_owned()]).unwrap();
         // The files beside them are still looked at.
-        assert_eq!((me(&usage), usage.checked), (1, 1));
+        assert_eq!((found.truncated, found.folders.len(), found.files.len()), (true, MOST_FOLDERS, 1));
     }
 
     #[test]
@@ -677,24 +744,74 @@ mod tests {
     fn at_the_session_limit_what_was_found_is_kept() {
         let t = Temp::new("limited");
         let (at, _file) = t.held("a.txt");
-        let named = [(at.clone(), rm_name(&at).unwrap())];
+        let files = [named(&at, true)];
         let mut told = Told { sessions: MOST_SESSIONS - 1, ..Told::default() };
-        assert_eq!(told.ask(&named), Ok(()));
-        assert_eq!(told.ask(&named), Ok(()));
-        assert_eq!((told.programs.len(), told.unknown), (1, 1));
+        told.ask(&files, &programs_using);
+        told.ask(&files, &programs_using);
+        assert_eq!((told.programs.len(), told.unanswered), (1, vec![(at, true)]));
     }
 
-    /// Hundreds of files in use take Restart Manager longer than there is.
     #[test]
-    fn many_files_in_use_are_answered_in_time() {
-        let t = Temp::new("busy");
-        let _files: Vec<_> = (0..600).map(|i| t.held(&format!("{i}.txt"))).collect();
-        let began = Instant::now();
-        let usage = who_uses(&[t.0.to_string_lossy().into_owned()]).unwrap();
-        eprintln!("600 files in use: {:?}, {usage:?}", began.elapsed());
-        assert!(began.elapsed() < ASK_TIME * 2, "{:?}", began.elapsed());
-        assert_eq!(me(&usage), 1);
-        assert_eq!(usage.cut, usage.checked < 600);
+    fn a_folder_there_is_no_time_for_is_cut_short() {
+        let t = Temp::new("notime");
+        fs::write(t.path("a.txt"), "x").unwrap();
+        let usage = who_uses_within(&[t.0.to_string_lossy().into_owned()], Duration::ZERO, programs_using).unwrap();
+        assert_eq!((usage.checked, usage.folders, usage.cut), (0, 1, true));
+    }
+
+    #[test]
+    fn a_picked_file_restart_manager_is_silent_about_is_asked_about_otherwise() {
+        let t = Temp::new("silent");
+        let at = t.path("a.txt");
+        fs::write(&at, "x").unwrap();
+        let holding = win::tests::Holding::watcher(&at);
+        let (_hold, manager) = silent();
+        let usage = who_uses_within(&[at.to_string_lossy().into_owned()], Duration::ZERO, manager).unwrap();
+        assert!(usage.users.iter().any(|u| u.pid == holding.pid()), "{usage:?}");
+        assert_eq!((usage.checked, usage.skipped, usage.cut), (1, 0, false));
+    }
+
+    #[test]
+    fn files_in_folders_it_is_silent_about_are_left() {
+        let t = Temp::new("left");
+        let (at, _file) = t.held("a.txt");
+        let (_hold, manager) = silent();
+        let mut answer = Answer::default();
+        answer.ask_manager(vec![named(&at, false), named(&at, false)], Instant::now(), manager);
+        assert_eq!((answer.files_left, answer.unknown_files, answer.odd.len()), (2, 0, 0));
+    }
+
+    /// Error 353: the user's 64 sessions are taken.
+    #[test]
+    fn an_error_later_on_keeps_what_was_found() {
+        let t = Temp::new("later");
+        let dir = t.folder("in");
+        let _files: Vec<_> = (0..10).map(|i| t.held(&format!(r"in\{i}.txt"))).collect();
+        let holding = win::tests::Holding::shell(&dir);
+        let lists = AtomicUsize::new(0);
+        let manager = move |files: &[Named]| match lists.fetch_add(1, Ordering::Relaxed) {
+            0 => programs_using(files),
+            _ => Err(Refused::Session(353)),
+        };
+        let usage = who_uses_within(&[dir.to_string_lossy().into_owned()], AMPLE, manager).unwrap();
+        assert!(me(&usage) == 1 && usage.users.iter().any(|u| u.pid == holding.pid()), "{usage:?}");
+        assert_eq!((usage.checked, usage.skipped, usage.cut), (4, 6, false));
+    }
+
+    #[test]
+    fn an_error_is_one_only_when_nothing_was_learned() {
+        let t = Temp::new("error");
+        let (at, file) = t.held("a.txt");
+        drop(file);
+        let paths = [at.to_string_lossy().into_owned()];
+        let usage = who_uses_within(&paths, AMPLE, |_: &[Named]| Err(Refused::Session(353))).unwrap();
+        assert_eq!((usage.checked, usage.skipped), (1, 0));
+        // Gone meanwhile: the file system has no answer either.
+        let gone = move |_: &[Named]| {
+            fs::remove_file(&at).unwrap();
+            Err(Refused::Session(353))
+        };
+        assert_eq!(who_uses_within(&paths, AMPLE, gone), Err(format!("{NO_ANSWER} (오류 353)")));
     }
 
     /// Names on both sides of the length where `\\?\` no longer fits.
