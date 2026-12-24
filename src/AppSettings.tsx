@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { resident, residentEvents, type AppSettings } from "./api";
 import { Dialog } from "./Duplicates";
 import { hotkeyLabel, readHotkey } from "./hotkey";
+import { answerClose } from "./resident";
 
 // ---- the app in the tray: the question at the first close, and 앱 설정 --------------------
 
@@ -18,10 +19,15 @@ export function CloseQuestion({ onCancel, onDone }: { onCancel(): void; onDone()
     setWorking(true);
     setError(null);
     try {
-      const now = await resident.appSettings();
-      await resident.appSettingsSet(stay, now.hotkey, now.autostart);
-      // Quitting asks about work under way by itself, and the app stays when the user says no.
-      await (stay ? resident.hideMain() : resident.quitApp());
+      await answerClose(stay, {
+        save: async () => {
+          const now = await resident.appSettings();
+          await resident.appSettingsSet(stay, now.hotkey, now.autostart);
+        },
+        hide: resident.hideMain,
+        // Asks about work under way by itself, and the app stays when the user says no.
+        quit: resident.quitApp,
+      });
       onDone();
     } catch (e) {
       setError(String(e));

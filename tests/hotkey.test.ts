@@ -43,3 +43,11 @@ test("shown as the keys are labelled", () => {
   assert.equal(hotkeyLabel("Ctrl+ArrowUp"), "Ctrl + ↑");
   assert.equal(hotkeyLabel("Ctrl+Backquote"), "Ctrl + `");
 });
+
+test("Ctrl with one ordinary key is left to the other programs", () => {
+  for (const code of ["KeyC", "KeyV", "KeyX", "KeyZ", "KeyA", "KeyS", "Digit1", "Space", "Insert", "ArrowLeft", "NumpadAdd"]) {
+    assert.match(refused(press(code, ["ctrl"])) ?? "", /다른 프로그램/, code);
+  }
+  for (const other of ["alt", "shift", "win"]) assert.equal(refused(press("KeyC", ["ctrl", other])), null, other);
+  assert.deepEqual(press("F9", ["ctrl"]), { hotkey: "Ctrl+F9" });
+});

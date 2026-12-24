@@ -57,6 +57,9 @@ export function readHotkey(ev: Press): { hotkey: string } | { refuse: string } |
     return { refuse: "Ctrl, Alt, Win 중 하나를 함께 눌러 주세요. 이 키만으로는 다른 프로그램에서 그 키를 못 쓰게 돼요" };
   }
   if (key === "F4" && ev.altKey) return { refuse: "Alt + F4는 창을 닫는 키라서 쓸 수 없어요" };
+  if (ev.ctrlKey && !ev.altKey && !ev.shiftKey && !ev.metaKey && !/^F\d+$/.test(key)) {
+    return { refuse: "Ctrl과 키 하나는 복사, 붙여넣기처럼 다른 프로그램에서 쓰는 단축키예요. Alt나 Shift도 함께 눌러 주세요" };
+  }
   const held = [ev.ctrlKey && "Ctrl", ev.altKey && "Alt", ev.shiftKey && "Shift", ev.metaKey && "Super"].filter(Boolean);
   return { hotkey: [...held, key].join("+") };
 }

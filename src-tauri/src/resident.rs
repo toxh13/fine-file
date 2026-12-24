@@ -77,6 +77,7 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 const HOTKEY_BAD: &str = "쓸 수 없는 단축키예요. Ctrl, Alt, Win 중 하나와 다른 키를 함께 눌러 주세요";
+const HOTKEY_EDITING: &str = "Ctrl과 키 하나는 복사, 붙여넣기처럼 다른 프로그램에서 쓰는 단축키예요. Alt나 Shift도 함께 눌러 주세요";
 const HOTKEY_TAKEN: &str = "다른 프로그램이 이미 쓰고 있는 단축키예요. 다른 조합으로 바꿔 주세요";
 const NO_TRAY: &str = "알림 영역에 아이콘이 없어서 창을 숨기지 않았어요";
 const NOT_MAIN: &str = "이 화면에서는 할 수 없는 일이에요";
@@ -412,7 +413,8 @@ pub async fn app_settings_set(
         let _one = state.changing.lock().unwrap();
         let hotkey = hotkey.map(|h| h.trim().to_string()).filter(|h| !h.is_empty());
         if let Some(h) = &hotkey {
-            parse_hotkey(h)?;
+            let saved = state.settings.lock().unwrap().hotkey.clone();
+            may_save_hotkey(h, saved.as_deref())?;
         }
         let new = AppSettings { close_to_tray, hotkey };
         save_to(&config_path(), &new).map_err(|e| format!("앱 설정을 저장하지 못했어요: {e}"))?;
@@ -517,10 +519,28 @@ pub async fn card_height(app: AppHandle, height: f64) {
 // ---- the hotkey -------------------------------------------------------------------
 
 /// A key combination that can be taken from every program at once: one with
-/// Ctrl, Alt or Win, since a bare key or Shift with a letter is typing.
+/// Ctrl, Alt or Win, since a bare key or Shift with a letter is typing. Ctrl
+/// with one key is copying, saving and the like in other programs, and only
+/// F1 to F24 go with it alone. What Windows keeps for itself (Ctrl+Shift+Esc,
+/// Alt+F4) it refuses at registering. `readHotkey` in src/hotkey.ts has the
+/// same rule.
 fn parse_hotkey(text: &str) -> Result<Shortcut, String> {
     let key: Shortcut = text.parse().map_err(|_| HOTKEY_BAD)?;
-    if key.mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER) { Ok(key) } else { Err(HOTKEY_BAD.into()) }
+    if !key.mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER) {
+        return Err(HOTKEY_BAD.into());
+    }
+    let function_key = key.key.to_string().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
+    if key.mods == Modifiers::CONTROL && !function_key {
+        return Err(HOTKEY_EDITING.into());
+    }
+    Ok(key)
+}
+
+/// Whether the settings may be saved with the hotkey `wanted`. The one saved
+/// already may stay though it is refused (`hotkeyError` says so): the other
+/// settings are saved together with it.
+fn may_save_hotkey(wanted: &str, saved: Option<&str>) -> Result<(), String> {
+    if saved == Some(wanted) { Ok(()) } else { parse_hotkey(wanted).map(|_| ()) }
 }
 
 /// Registers `wanted` in place of the hotkey there was. What went wrong is
@@ -1294,6 +1314,24 @@ mod tests {
         for bad in ["", "F", "Shift+F", "F5", "Ctrl+", "Ctrl+Alt", "Ctrl+없음"] {
             assert!(parse_hotkey(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn ctrl_with_one_ordinary_key_is_left_to_the_other_programs() {
+        for editing in ["Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+A", "Ctrl+S", "Ctrl+1", "Ctrl+Space", "Ctrl+Insert", "Ctrl+NumpadAdd"] {
+            assert_eq!(parse_hotkey(editing).unwrap_err(), HOTKEY_EDITING, "{editing}");
+        }
+        for good in ["Ctrl+F1", "Ctrl+F24", "Ctrl+Alt+C", "Ctrl+Shift+C", "Ctrl+Super+C"] {
+            assert!(parse_hotkey(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_saved_hotkey_that_is_refused_now_does_not_hold_up_the_other_settings() {
+        assert_eq!(may_save_hotkey("Ctrl+C", Some("Ctrl+C")), Ok(()));
+        assert_eq!(may_save_hotkey("Ctrl+C", Some("Ctrl+Alt+F")), Err(HOTKEY_EDITING.into()));
+        assert_eq!(may_save_hotkey("Ctrl+C", None), Err(HOTKEY_EDITING.into()));
+        assert_eq!(may_save_hotkey("Ctrl+Alt+G", Some("Ctrl+C")), Ok(()));
     }
 
     #[test]

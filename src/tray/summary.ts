@@ -12,6 +12,9 @@ const DOING: Record<JobInfo["op"], string> = {
   unlink: "하드 링크를 푸는 중",
 };
 
+/** A plan runs or is undone. Its steps are not all jobs (to the Recycle Bin, compressing), so it has a line of its own. */
+export const PLAN_LINE = "정리 계획 실행 중";
+
 /** A job in one line: "복사 중 3개 · 64%", or that it waits for the user; null once it is over. */
 export function jobLine(j: JobInfo): string | null {
   if (j.state === "waiting") return "확인이 필요해요: 이름이 겹치는 파일";

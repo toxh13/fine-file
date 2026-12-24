@@ -38,6 +38,7 @@ import { DriveCards, LIVE_LABEL } from "./DriveCards";
 import { FirstRunGuide, Help, firstRunDone } from "./Help";
 import { isLetter } from "./page";
 import { saveRecent } from "./recent";
+import { whatToShow } from "./resident";
 import { dragOverWindow, keysNow, pagePoint, takeOwnDrop, trackModifiers } from "./shell";
 import { FavoritesSection, SidebarSection, pinDropAt, sideNavKeys, usePlaces } from "./Sidebar";
 import { TitleBar } from "./TitleBar";
@@ -613,8 +614,10 @@ export default function App() {
   // A folder from the quick panel: the tab that is on it already, else a new one. A file shows
   // selected in its folder.
   const tabsRef = useRef(tabs);
+  const guideRef = useRef(guide);
   useLayoutEffect(() => {
     tabsRef.current = tabs;
+    guideRef.current = guide;
   });
   const [toReveal, setToReveal] = useState<{ id: number; file: string } | null>(null);
   useEffect(() => {
@@ -626,15 +629,16 @@ export default function App() {
       const kind = await Promise.race([placesApi.pathKind(toShow.path).catch(() => "dir" as const), slow]);
       if (gone) return;
       setToShow(null);
-      // A dialog of the tab shown is answered first, and takes the keys as long as it is there.
-      if (handles.current.get(activeRef.current)?.busy()) {
-        toast("열려 있는 창을 먼저 닫아 주세요. 그다음 다시 열면 돼요");
+      const dialogOpen = guideRef.current || (handles.current.get(activeRef.current)?.busy() ?? false);
+      const what = whatToShow(toShow.path, kind, dialogOpen);
+      if ("refuse" in what) {
+        toast(what.refuse);
         return;
       }
       setHelp(null);
       setUpdateOpen(false);
       setSettingsOpen(false);
-      const dir = kind === "file" ? (parentOf(toShow.path) ?? toShow.path) : toShow.path;
+      const { dir, file } = what;
       const key = pathKey(dir);
       const on = (t: Tab) => pathKey(t.path) === key;
       const there = tabsRef.current.find((t) => t.id === activeRef.current && on(t)) ?? tabsRef.current.find(on);
@@ -644,7 +648,7 @@ export default function App() {
         handles.current.get(there.id)?.navigate(dir);
       }
       const id = there?.id ?? openTab(dir, true);
-      if (kind === "file" && id !== undefined) setToReveal({ id, file: toShow.path });
+      if (file !== null && id !== undefined) setToReveal({ id, file });
     })();
     return () => {
       gone = true;

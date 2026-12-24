@@ -3,8 +3,8 @@ import { api, places, resident, residentEvents, v07, v07Events, type Entry, type
 import { driveKey, folderTitle, parentOf, shown } from "../format";
 import { isLetter } from "../page";
 import { dropRecent, readRecent } from "../recent";
-import { DriveName, DriveUse, readDrives, readJobs, start, useLive, useOnScreen } from "./shared";
-import { activeJobs, jobLine, newestOnly, nextIndex } from "./summary";
+import { DriveName, DriveUse, readDrives, readJobs, readPlan, start, useLive, useOnScreen } from "./shared";
+import { PLAN_LINE, activeJobs, jobLine, newestOnly, nextIndex } from "./summary";
 
 /** After the last key, before the search runs. */
 const TYPING = 120;
@@ -49,6 +49,7 @@ function Quick() {
 
   const drives = useLive(readDrives, on);
   const jobs = useLive(readJobs, on);
+  const plan = useLive(readPlan, on);
   const live = useLive(readLive, on);
 
   const fresh = useCallback(() => {
@@ -317,9 +318,16 @@ function Quick() {
         ) : (
           !text && (
             <>
-              {active.length > 0 && (
+              {(active.length > 0 || plan.value) && (
                 <section aria-labelledby="q-jobs">
                   <h2 id="q-jobs">진행 중인 작업</h2>
+                  {plan.value && (
+                    <div className="row still">
+                      <span className="row-main">
+                        <span className="row-name">{PLAN_LINE}</span>
+                      </span>
+                    </div>
+                  )}
                   {active.map((j) =>
                     j.state === "waiting" ? (
                       <button key={j.id} className="row waiting" onClick={openWindow}>

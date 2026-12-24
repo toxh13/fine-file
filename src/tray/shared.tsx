@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
-import { api, ops, type DriveInfo, type JobInfo } from "../api";
+import { api, ops, plans, type DriveInfo, type JobInfo } from "../api";
 import { shown } from "../format";
 import { keepPage } from "../page";
 import "../styles/tokens.css";
@@ -58,6 +58,7 @@ export function useLive<T>(read: () => Promise<T>, on: boolean): { value: T | un
 
 export const readDrives = (): Promise<DriveInfo[]> => api.drives();
 export const readJobs = (): Promise<JobInfo[]> => ops.jobs();
+export const readPlan = (): Promise<boolean> => plans.running();
 
 /** "C: 로컬 디스크": the letter, and the drive's name as the window's cards have it. */
 export function DriveName({ d }: { d: DriveInfo }) {

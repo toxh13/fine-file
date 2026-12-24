@@ -661,6 +661,8 @@ export const plans = {
   execute: (id: string) => invoke<void>("plan_execute", { id }),
   undo: (id: string) => invoke<void>("plan_undo", { id }),
   remove: (id: string) => invoke<void>("plan_delete", { id }),
+  /** Whether this app runs or undoes a plan now. */
+  running: () => invoke<boolean>("plan_running"),
 };
 
 export const planEvents = {

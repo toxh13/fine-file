@@ -1347,6 +1347,13 @@ pub(crate) fn running() -> bool {
     turn_now().is_some()
 }
 
+/// The same for the tray's popups, which ask every other second: nothing is
+/// read from the disk for it.
+#[tauri::command]
+pub async fn plan_running() -> bool {
+    running()
+}
+
 /// The plan this process runs or undoes now, if one (lib.rs: which the user agreed to stop).
 pub(crate) fn running_id() -> Option<String> {
     turn_now().clone()

@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 import appIcon from "../../src-tauri/icons/64x64.png";
 import { resident } from "../api";
-import { DriveName, DriveUse, readDrives, readJobs, start, useLive, useOnScreen } from "./shared";
-import { activeJobs, jobLine } from "./summary";
+import { DriveName, DriveUse, readDrives, readJobs, readPlan, start, useLive, useOnScreen } from "./shared";
+import { PLAN_LINE, activeJobs, jobLine } from "./summary";
 
 /** Jobs named on the card; the rest are counted. */
 const MOST_JOBS = 3;
@@ -12,6 +12,7 @@ function Card() {
   const on = useOnScreen();
   const drives = useLive(readDrives, on);
   const jobs = useLive(readJobs, on);
+  const plan = useLive(readPlan, on);
   const box = useRef<HTMLDivElement>(null);
 
   // The window is as high as what is in it. Said once the drives are known, so a new card comes up
@@ -48,8 +49,9 @@ function Card() {
       ) : (
         <p className="muted">{drives.failed ? "드라이브를 읽지 못했어요" : "드라이브를 살펴보는 중이에요…"}</p>
       )}
-      {active.length > 0 && (
+      {(active.length > 0 || plan.value) && (
         <ul className="card-jobs">
+          {plan.value && <li>{PLAN_LINE}</li>}
           {active.slice(0, MOST_JOBS).map((j) => (
             <li key={j.id} className={j.state === "waiting" ? "waiting" : ""}>
               {jobLine(j)}

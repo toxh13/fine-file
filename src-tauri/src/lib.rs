@@ -1802,6 +1802,7 @@ pub fn run() {
             plans::plan_execute,
             plans::plan_undo,
             plans::plan_delete,
+            plans::plan_running,
             programs::programs_list,
             programs::program_uninstall,
             programs::program_at,
