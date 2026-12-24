@@ -19,6 +19,7 @@ mod providers;
 mod purge;
 mod resident;
 mod scan;
+mod session;
 mod shellmenu;
 mod watch;
 mod win;
@@ -765,12 +766,12 @@ async fn update_prepare(app: AppHandle, stop_jobs: Vec<u64>, stop_plan: Option<S
 }
 
 /// The installer did not start (its UAC prompt declined, say) after the
-/// updater had hidden the windows to quit (`cleanup_before_exit`): the main
-/// one comes back, and plans may run again. The app goes on as before.
+/// updater had readied the app to end: the main window and what else went come
+/// back, and plans may run again. The app goes on as before.
 #[tauri::command]
 fn update_install_failed(app: AppHandle) {
+    resident::back_after_failed_update(&app);
     plans::reopen();
-    resident::bring_main(&app);
 }
 
 /// Asking drives can stall (a mapped drive whose server is gone, a disc
@@ -1708,7 +1709,7 @@ pub fn run() {
         .manage(resident::Resident::default())
         .manage(resident::restart_env())
         // First, so a second start ends before it does anything else.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| resident::second_start(app)))
+        .plugin(resident::single_instance())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(navigation_guard())
         .plugin(tauri_plugin_drag::init())
@@ -1850,9 +1851,11 @@ pub fn run() {
             // A copy cut off midway never has its real name (it is written under a hidden
             // partial name, ops.rs); cancelled jobs also remove that partial file before they stop.
             ops::cancel_all();
-            save_on_exit(app);
             ops::wait_all(EXIT_JOB_WAIT);
             plans::stop_and_wait(EXIT_PLAN_WAIT);
+            // Last, since Windows may not wait for all of this as the session ends (session.rs): a
+            // cache cut off here is the older one still, and the next start syncs its drive.
+            save_on_exit(app);
         }
         _ => {}
     });

@@ -14,6 +14,7 @@
 //! no longer takes).
 
 use crate::places::{reg_string, save_to};
+use crate::session;
 use crate::win::wide;
 use serde::{Deserialize, Serialize};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -21,21 +22,24 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{fs, io};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, Resource, ResourceId, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, HWND, LPARAM, POINT, RECT, TRUE,
+};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows_sys::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY,
 };
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, SetWindowPos, GA_ROOTOWNER, HWND_TOPMOST,
+    DestroyWindow, EnumThreadWindows, GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, SetWindowPos, GA_ROOTOWNER, HWND_TOPMOST,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
 };
 
@@ -87,8 +91,9 @@ const RUN_APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\
 const HOTKEY_BAD: &str = "쓸 수 없는 단축키예요. Ctrl, Alt, Win 중 하나와 다른 키를 함께 눌러 주세요";
 const HOTKEY_EDITING: &str = "Ctrl과 키 하나는 복사, 붙여넣기처럼 다른 프로그램에서 쓰는 단축키예요. Alt나 Shift도 함께 눌러 주세요";
 const HOTKEY_TAKEN: &str = "다른 프로그램이 이미 쓰고 있는 단축키예요. 다른 조합으로 바꿔 주세요";
-const UNREAD: &str = "앱 설정 파일을 읽지 못해서 바꾼 설정을 저장하지 않았어요. fine-file을 완전히 끄고 다시 켠 뒤에 바꿔 주세요";
-const HOTKEY_UNREAD: &str = "앱 설정 파일을 읽지 못해서 단축키를 켜지 않았어요. fine-file을 완전히 끄고 다시 켜 주세요";
+const UNREAD_BUSY: &str = "다른 프로그램이 앱 설정 파일을 쓰고 있어서 읽지 못했어요.";
+const UNREAD_SETTINGS: &str = "바꾼 설정은 저장하지 않았어요. fine-file을 완전히 끄고 다시 켠 뒤에 바꿔 주세요";
+const UNREAD_HOTKEY: &str = "단축키는 켜지 않았어요. fine-file을 완전히 끄고 다시 켜 주세요";
 const NO_TRAY: &str = "알림 영역에 아이콘이 없어서 창을 숨기지 않았어요";
 const NOT_MAIN: &str = "이 화면에서는 할 수 없는 일이에요";
 
@@ -116,11 +121,11 @@ fn config_path() -> PathBuf {
 
 /// The saved settings; the defaults when there are none. A file that cannot
 /// be read as settings is kept aside (`app.json.bad`) and the defaults used.
-fn load_from(path: &Path) -> Result<AppSettings, String> {
+fn load_from(path: &Path) -> io::Result<AppSettings> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(AppSettings::default()),
-        Err(e) => return Err(format!("앱 설정을 읽지 못했어요: {e}")),
+        Err(e) => return Err(e),
     };
     // Notepad may have saved it with a BOM.
     let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
@@ -131,24 +136,28 @@ fn load_from(path: &Path) -> Result<AppSettings, String> {
 }
 
 /// `load_from`, tried again for a moment while another program (a backup, an
-/// antivirus) keeps the file from being read.
+/// antivirus) has the file open. Any other error stays what it is, and the
+/// app does not wait for it. An error comes as what to tell the user.
 fn load_patiently(path: &Path) -> Result<AppSettings, String> {
+    let busy = |e: &io::Error| matches!(e.raw_os_error().map(|code| code as u32), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION));
     let mut read = load_from(path);
     for _ in 1..READ_TRIES {
-        if read.is_ok() {
+        if !read.as_ref().is_err_and(busy) {
             break;
         }
         std::thread::sleep(READ_AGAIN);
         read = load_from(path);
     }
-    read
+    read.map_err(|e| {
+        if busy(&e) { UNREAD_BUSY.into() } else { format!("앱 설정 파일을 읽지 못했어요 ({e}). {} 파일의 권한을 확인해 주세요.", path.display()) }
+    })
 }
 
 /// Saves the settings, but never over a file that could not be read
-/// (`unread`): what the user had chosen is still in it.
-fn save_settings(path: &Path, unread: bool, new: &AppSettings) -> Result<(), String> {
-    if unread {
-        return Err(UNREAD.into());
+/// (`unread` says why): what the user had chosen is still in it.
+fn save_settings(path: &Path, unread: Option<&str>, new: &AppSettings) -> Result<(), String> {
+    if let Some(why) = unread {
+        return Err(format!("{why} {UNREAD_SETTINGS}"));
     }
     save_to(path, new).map_err(|e| format!("앱 설정을 저장하지 못했어요: {e}"))
 }
@@ -346,8 +355,8 @@ impl Autostart {
 
 pub struct Resident {
     settings: Mutex<AppSettings>,
-    /// app.json is there and could not be read at the start: nothing is saved over it.
-    unread: AtomicBool,
+    /// Why app.json, which is there, could not be read at the start: nothing is saved over it then.
+    unread: OnceLock<String>,
     /// Held while settings are changed, so two changes do not mix. Never
     /// taken on the UI thread, which a change waits for (the hotkey).
     changing: Mutex<()>,
@@ -358,6 +367,7 @@ pub struct Resident {
     /// The page was sent `close-asked` and has not answered.
     close_asked: AtomicBool,
     page: Mutex<Page>,
+    mark: Mutex<Option<ResourceId>>,
     to_worker: Sender<Msg>,
     /// Taken by the worker when it starts; what is sent before then waits.
     from_app: Mutex<Option<Receiver<Msg>>>,
@@ -368,12 +378,13 @@ impl Default for Resident {
         let (to_worker, from_app) = channel();
         Resident {
             settings: Mutex::default(),
-            unread: AtomicBool::new(false),
+            unread: OnceLock::new(),
             changing: Mutex::default(),
             hotkey: Mutex::default(),
             recording: AtomicBool::new(false),
             close_asked: AtomicBool::new(false),
             page: Mutex::default(),
+            mark: Mutex::default(),
             to_worker,
             from_app: Mutex::new(Some(from_app)),
         }
@@ -453,7 +464,7 @@ pub async fn app_settings_set(
             may_save_hotkey(h, saved.as_deref())?;
         }
         let new = AppSettings { close_to_tray, hotkey };
-        save_settings(&config_path(), state.unread.load(Ordering::SeqCst), &new)?;
+        save_settings(&config_path(), state.unread.get().map(String::as_str), &new)?;
         *state.settings.lock().unwrap() = new.clone();
         apply_hotkey(&app, new.hotkey.as_deref());
         Autostart::of(&app)?.set(autostart)?;
@@ -646,6 +657,7 @@ pub fn bring_main(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(window) = handle.get_webview_window(MAIN) else { return };
+        session::shown_for_good();
         page_visible(&window, true);
         if window.is_minimized().unwrap_or(false) {
             let _ = window.unminimize();
@@ -666,9 +678,14 @@ fn conceal_main(app: &AppHandle) -> tauri::Result<()> {
     })
 }
 
+/// Whether ending the app now would cut a job or a plan short.
+fn work_under_way() -> bool {
+    crate::ops::active_jobs() > 0 || crate::plans::running()
+}
+
 /// Ends the app, after asking when work is under way.
 fn quit(app: &AppHandle) {
-    if crate::ops::active_jobs() > 0 || crate::plans::running() {
+    if work_under_way() {
         crate::confirm_close(app, MAIN);
     } else {
         app.exit(0);
@@ -742,17 +759,90 @@ pub fn second_start(app: &AppHandle) {
     send(app, Msg::ShowMain);
 }
 
+/// Keeps the app to one process: a second start ends and calls `second_start` here.
+pub fn single_instance() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri_plugin_single_instance::init(|app, _, _| second_start(app))
+}
+
+/// In the app's resource table for one thing: once it is gone,
+/// `cleanup_before_exit` ran, and took the single instance's lock with it.
+struct Mark;
+
+impl Resource for Mark {}
+
+fn set_mark(app: &AppHandle) {
+    let mark = app.resources_table().add(Mark);
+    *app.state::<Resident>().mark.lock().unwrap() = Some(mark);
+}
+
+/// The updater readied the app to end (`cleanup_before_exit`: the windows
+/// hidden, the tray icon and every resource let go), and then its installer did
+/// not start. What the app needs of that is made again. The hotkey and the event
+/// listeners are no resources and were never gone; the page's update is one,
+/// and the page looks for it anew (Updater.tsx `stale`).
+///
+/// An install that failed before the cleaning up left all in place. The lock
+/// is then not taken again: the plugin would find this very app holding it, and
+/// end it. It also ends this app when another start took the lock during the UAC
+/// prompt. That is meant: `update_prepare` has stopped all work and written the
+/// caches, no window of this app is shown yet, and the other one has its own.
+pub fn back_after_failed_update(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let mark = *handle.state::<Resident>().mark.lock().unwrap();
+        let cleaned = !mark.is_some_and(|m| handle.resources_table().has(m));
+        if cleaned {
+            // The tray watch may have made a new icon meanwhile; its window would go with the leftovers.
+            drop(handle.remove_tray_by_id(TRAY));
+            destroy_leftovers(&format!("{}-sic", handle.config().identifier));
+            set_mark(&handle);
+            if let Err(e) = handle.plugin(single_instance()) {
+                eprintln!("single instance: {e}");
+            }
+        }
+        if !tray_there(&handle) {
+            remake_tray(&handle);
+        }
+    });
+    bring_main(app);
+}
+
+/// Destroys the hidden windows of a tray icon and of the single instance
+/// (class `instance`) that the updater dropped on a thread of its own, where
+/// Windows does not let them be destroyed. The icon's would put a second icon
+/// up when Explorer restarts. On the UI thread, whose windows they are.
+fn destroy_leftovers(instance: &str) {
+    unsafe extern "system" fn list(hwnd: HWND, found: LPARAM) -> i32 {
+        unsafe { (*(found as *mut Vec<HWND>)).push(hwnd) };
+        TRUE
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(list), &raw mut windows as LPARAM) };
+    for hwnd in windows {
+        let mut name = [0u16; 256];
+        let len = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) };
+        let name = String::from_utf16_lossy(&name[..len.max(0) as usize]);
+        if name == "tray_icon_app" || name == instance {
+            unsafe { DestroyWindow(hwnd) };
+        }
+    }
+}
+
 /// At the start of the app, with its window made and still hidden.
 pub fn setup(app: &AppHandle) -> io::Result<()> {
     let state = app.state::<Resident>();
+    set_mark(app);
+    if let Some(hwnd) = app.get_webview_window(MAIN).and_then(|w| w.hwnd().ok()) {
+        session::watch(hwnd.0 as HWND, work_under_way);
+    }
     let settings = load_patiently(&config_path()).unwrap_or_else(|e| {
         eprintln!("app.json: {e}");
-        state.unread.store(true, Ordering::SeqCst);
+        let _ = state.unread.set(e);
         // Nothing is taken for the user's choice: closing asks, and no key is taken from other programs.
         AppSettings { close_to_tray: None, hotkey: None }
     });
-    if state.unread.load(Ordering::SeqCst) {
-        state.hotkey.lock().unwrap().error = Some(HOTKEY_UNREAD.into());
+    if let Some(why) = state.unread.get() {
+        state.hotkey.lock().unwrap().error = Some(format!("{why} {UNREAD_HOTKEY}"));
     } else {
         apply_hotkey(app, settings.hotkey.as_deref());
     }
@@ -788,6 +878,12 @@ fn make_tray(app: &AppHandle) -> bool {
         send(tray.app_handle(), msg);
     });
     made.build(app).is_ok()
+}
+
+/// The icon made anew, in place of the one there was. On the UI thread.
+fn remake_tray(app: &AppHandle) {
+    drop(app.remove_tray_by_id(TRAY));
+    make_tray(app);
 }
 
 fn icon_rect(rect: tauri::Rect) -> Rect {
@@ -1248,10 +1344,7 @@ impl Worker {
             return;
         }
         let app = self.app.clone();
-        let _ = self.app.run_on_main_thread(move || {
-            drop(app.remove_tray_by_id(TRAY));
-            make_tray(&app);
-        });
+        let _ = self.app.run_on_main_thread(move || remake_tray(&app));
     }
 }
 
@@ -1370,21 +1463,21 @@ mod tests {
         let dir = Dir::new("settings");
         let file = dir.0.join("app.json");
         let defaults = AppSettings { close_to_tray: None, hotkey: Some("Ctrl+Alt+F".into()) };
-        assert_eq!(load_from(&file), Ok(defaults.clone()));
+        assert_eq!(load_from(&file).unwrap(), defaults.clone());
         assert!(!file.exists(), "reading writes nothing");
 
         std::fs::write(&file, "{ \"close_to_tray\": tr").unwrap();
-        assert_eq!(load_from(&file), Ok(defaults.clone()));
+        assert_eq!(load_from(&file).unwrap(), defaults.clone());
         assert!(!file.exists());
         assert_eq!(std::fs::read_to_string(dir.0.join("app.json.bad")).unwrap(), "{ \"close_to_tray\": tr");
 
         std::fs::write(&file, "\u{feff}{ \"close_to_tray\": true, \"from_later\": [1] }").unwrap();
-        assert_eq!(load_from(&file), Ok(AppSettings { close_to_tray: Some(true), ..defaults }));
+        assert_eq!(load_from(&file).unwrap(), AppSettings { close_to_tray: Some(true), ..defaults });
 
         // No hotkey is a choice, not a missing one.
         let off = AppSettings { close_to_tray: Some(false), hotkey: None };
         save_to(&file, &off).unwrap();
-        assert_eq!(load_from(&file), Ok(off));
+        assert_eq!(load_from(&file).unwrap(), off);
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2, "no temp file stays");
     }
 
@@ -1416,13 +1509,26 @@ mod tests {
         save_to(&file, &AppSettings { close_to_tray: Some(true), hotkey: None }).unwrap();
         let before = std::fs::read(&file).unwrap();
         let lock = locked(&file);
-        assert!(load_patiently(&file).is_err());
+        let why = load_patiently(&file).unwrap_err();
+        assert_eq!(why, UNREAD_BUSY);
         drop(lock);
         let new = AppSettings::default();
-        assert_eq!(save_settings(&file, true, &new), Err(UNREAD.into()));
+        assert_eq!(save_settings(&file, Some(&why), &new), Err(format!("{UNREAD_BUSY} {UNREAD_SETTINGS}")));
         assert_eq!(std::fs::read(&file).unwrap(), before);
-        assert_eq!(save_settings(&file, false, &new), Ok(()));
-        assert_eq!(load_from(&file), Ok(new));
+        assert_eq!(save_settings(&file, None, &new), Ok(()));
+        assert_eq!(load_from(&file).unwrap(), new);
+    }
+
+    #[test]
+    fn settings_that_cannot_be_read_at_all_are_not_waited_for() {
+        let dir = Dir::new("denied");
+        // Windows refuses to read a folder as a file (error 5), as it does a file without rights.
+        let file = dir.0.join("app.json");
+        std::fs::create_dir(&file).unwrap();
+        let began = Instant::now();
+        let why = load_patiently(&file).unwrap_err();
+        assert!(why.contains("권한") && !why.contains(UNREAD_BUSY), "{why}");
+        assert!(began.elapsed() < READ_AGAIN, "{:?}", began.elapsed());
     }
 
     #[test]
