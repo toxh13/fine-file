@@ -3742,7 +3742,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
               onContextMenu={rowMenu}
               renaming={renaming}
               onRenameDone={finishRename}
-              heatTotal={jevRes ? jevMost : shownRes ? (shownRes.items[0]?.size ?? 0) : total}
+              barTotal={jevRes ? jevMost : shownRes ? (shownRes.items[0]?.size ?? 0) : total}
               sized={searching || !!fresh?.indexed}
               emptyText={emptyText}
               onMiddleClick={(e) => p.onOpenTab(e.path, false)}

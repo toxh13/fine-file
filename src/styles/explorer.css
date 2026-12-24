@@ -565,16 +565,23 @@
 }
 
 .td.size {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   height: 20px;
+}
+
+/* A size's share of the folder (share.ts), as a bar behind the number. */
+.td.size > .bar {
+  position: absolute;
+  inset: 0 auto 0 0;
   border-radius: 3px;
-  /* The bigger the share, the warmer: --h is `heat` (heat.ts), 0 to 1, set on each cell. */
-  background: color-mix(in srgb, var(--heat) calc(var(--h, 0) * 100%), transparent);
+  background: var(--heat);
 }
 
 .num {
+  position: relative;
   font-variant-numeric: tabular-nums;
   padding-right: 4px;
 }

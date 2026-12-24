@@ -265,7 +265,6 @@ const DROPPED: Record<string, string> = {
   "preview-title": "the details pane's title became its tabs (.pane-tab)",
   "ai-panel": "the AI panel is in the side pane now (.helper), not a dialog",
   section: "the sidebar's sections became .side-sec, which fold",
-  bar: "a size's share is the warmth of its cell now (.td.size, heat.ts), not a bar behind it",
   "dup-confirm-opt": "the link prompt's boxes are .dup-confirm-app and .dup-with-app",
 };
 

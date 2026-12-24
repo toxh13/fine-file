@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, type Entry, type Listing } from "./api";
 import { RenameBox } from "./FileTable";
 import { formatDate, formatSize, isSameOrInside, pathKey, shown, sortItems } from "./format";
-import { heat } from "./heat";
+import { share } from "./share";
 import { watchPress } from "./shell";
 
 const ROW = 28;
@@ -439,7 +439,8 @@ export function TreeView(p: Props) {
                     <span className="label">{shown(e.name)}</span>
                   )}
                 </div>
-                <div className="td size right" style={{ "--h": known ? heat(e.size, total) : 0 } as React.CSSProperties}>
+                <div className="td size right">
+                  <span className="bar" style={{ width: `${known ? share(e.size, total) * 100 : 0}%` }} />
                   <span className="num">{known ? formatSize(e.size) : "—"}</span>
                 </div>
                 <div className="td right muted">{e.is_dir && r.sized ? e.files.toLocaleString() : ""}</div>

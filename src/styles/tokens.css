@@ -28,7 +28,7 @@
   --ai-bg: #efe9fb;
   --ai-text: #5b3fb0;
 
-  /* Folder and file glyphs; the bar of a share, and the ground a size's cell warms to. */
+  /* Folder and file glyphs; the bar of a share, and the bar behind a size. */
   --dir: #e8b339;
   --file: #8a939e;
   /* The extension written on a file glyph; the glyph is much the same grey in the dark. */
