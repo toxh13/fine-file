@@ -182,6 +182,26 @@ fn corner(monitor: Rect, work: Rect) -> Rect {
     Rect { left: x, top: y, right: x, bottom: y }
 }
 
+/// Where a popup belongs: beside `anchor`, on the screen that `on` is on. The
+/// two are kept apart since a corner's anchor lies on the edge of the work
+/// area, which is already off that screen (on the next one, or on none).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+struct Spot {
+    anchor: Rect,
+    on: (i32, i32),
+}
+
+impl Spot {
+    fn icon(icon: Rect) -> Spot {
+        Spot { anchor: icon, on: icon.middle() }
+    }
+
+    /// The notification corner of the screen the mouse is on.
+    fn corner(mouse: (i32, i32), monitor: Rect, work: Rect) -> Spot {
+        Spot { anchor: corner(monitor, work), on: mouse }
+    }
+}
+
 /// The free part of the screen `at` is on, that whole screen, and its scale.
 fn screen(app: &AppHandle, at: (i32, i32)) -> Option<(Rect, Rect, f64)> {
     let found = app.monitor_from_point(at.0 as f64, at.1 as f64).ok().flatten();
@@ -710,14 +730,14 @@ struct Popup {
     label: &'static str,
     page: &'static str,
     stage: Stage,
-    anchor: Rect,
+    spot: Spot,
     /// At 100% scale.
     size: (f64, f64),
 }
 
 impl Popup {
     fn new(label: &'static str, page: &'static str, size: (f64, f64)) -> Popup {
-        Popup { label, page, stage: Stage::Gone, anchor: Rect::default(), size }
+        Popup { label, page, stage: Stage::Gone, spot: Spot::default(), size }
     }
 
     fn open(&self) -> bool {
@@ -728,10 +748,10 @@ impl Popup {
         app.get_webview_window(self.label)
     }
 
-    /// Opens the popup beside `anchor`: at once when its window is there,
+    /// Opens the popup at `spot`: at once when its window is there,
     /// else when the page has loaded, so it never shows empty.
-    fn show(&mut self, app: &AppHandle, anchor: Rect) {
-        self.anchor = anchor;
+    fn show(&mut self, app: &AppHandle, spot: Spot) {
+        self.spot = spot;
         if self.stage != Stage::Gone && self.window(app).is_some() {
             if self.open() {
                 self.put(app);
@@ -771,11 +791,11 @@ impl Popup {
 
     /// Moves the window to its place, at the size it has on that screen.
     fn put(&self, app: &AppHandle) {
-        let (Some(window), Some((work, _, scale))) = (self.window(app), screen(app, self.anchor.middle())) else { return };
+        let (Some(window), Some((work, _, scale))) = (self.window(app), screen(app, self.spot.on)) else { return };
         let px = |v: f64, room: i32| ((v * scale).round() as i32).min(room - 2 * GAP).max(1);
         let size = (px(self.size.0, work.right - work.left), px(self.size.1, work.bottom - work.top));
         if let Ok(hwnd) = window.hwnd() {
-            put_content(hwnd.0 as HWND, place(self.anchor, size, work), size);
+            put_content(hwnd.0 as HWND, place(self.spot.anchor, size, work), size);
         }
     }
 
@@ -948,12 +968,13 @@ impl Worker {
             Msg::ShowMain => bring_main(&self.app),
             Msg::Quick(icon) => {
                 self.no_card();
-                self.show_quick(icon);
+                self.show_quick(Spot::icon(icon));
             }
             Msg::Hotkey if self.quick.open() => self.quick.hide(&self.app),
             Msg::Hotkey => {
-                if let Some((work, whole, _)) = screen(&self.app, cursor().unwrap_or_default()) {
-                    self.show_quick(corner(whole, work));
+                let mouse = cursor().unwrap_or_default();
+                if let Some((work, whole, _)) = screen(&self.app, mouse) {
+                    self.show_quick(Spot::corner(mouse, whole, work));
                 }
             }
             Msg::HideQuick => self.quick.hide(&self.app),
@@ -990,7 +1011,7 @@ impl Worker {
                 h.done = true;
                 let icon = h.icon;
                 if !self.quick.open() {
-                    self.card.show(&self.app, icon);
+                    self.card.show(&self.app, Spot::icon(icon));
                 }
             }
         }
@@ -1026,9 +1047,9 @@ impl Worker {
         }
     }
 
-    fn show_quick(&mut self, anchor: Rect) {
+    fn show_quick(&mut self, spot: Spot) {
         self.front = (unsafe { GetForegroundWindow() } as usize, false);
-        self.quick.show(&self.app, anchor);
+        self.quick.show(&self.app, spot);
     }
 
     /// Hides the panel once another window is in front: after the panel was,
@@ -1142,6 +1163,31 @@ mod tests {
         assert_eq!(at(Rect { left: 60, ..SCREEN }), (60 + 8, 1080 - 8 - 520));
         assert_eq!(at(Rect { right: 1860, ..SCREEN }), (1860 - 8 - 380, 1080 - 8 - 520));
         assert_eq!(at(SCREEN), (1920 - 8 - 380, 1080 - 8 - 520), "a taskbar that hides itself");
+    }
+
+    #[test]
+    fn a_popup_opens_on_the_screen_it_was_asked_for_on() {
+        // The primary between a screen on its left (negative x) and one on its right.
+        let screens = [SCREEN, Rect { left: -1920, right: 0, ..SCREEN }, Rect { left: 1920, right: 3840, ..SCREEN }];
+        for monitor in screens {
+            let bars = [
+                ("bottom", Rect { bottom: monitor.bottom - 48, ..monitor }, (monitor.right - 100, monitor.bottom - 36)),
+                ("top", Rect { top: monitor.top + 48, ..monitor }, (monitor.right - 100, monitor.top + 12)),
+                ("left", Rect { left: monitor.left + 60, ..monitor }, (monitor.left + 18, monitor.bottom - 100)),
+                ("right", Rect { right: monitor.right - 60, ..monitor }, (monitor.right - 42, monitor.bottom - 100)),
+                ("hidden", monitor, (monitor.right - 100, monitor.bottom - 36)),
+            ];
+            for (bar, work, at) in bars {
+                let mouse = (monitor.left + 5, monitor.top + 5);
+                for spot in [Spot::corner(mouse, monitor, work), Spot::icon(icon(at.0, at.1))] {
+                    // As Windows looks it up: the screen that has the point, none when no screen does.
+                    let found = screens.iter().find(|s| s.has(spot.on));
+                    assert_eq!(found, Some(&monitor), "{bar}: {spot:?}");
+                    let (x, y) = place(spot.anchor, PANEL, work);
+                    assert!(work.has((x, y)) && work.has((x + PANEL.0 - 1, y + PANEL.1 - 1)), "{bar}: {x},{y}");
+                }
+            }
+        }
     }
 
     struct Dir(PathBuf);
