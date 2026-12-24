@@ -44,6 +44,7 @@ import { AiSettings } from "./AiSettings";
 import { Caret, FOLD_MAX, Icon, MenuButton, MenuRow, useFold } from "./CommandBar";
 import { Dialog, Duplicates } from "./Duplicates";
 import { Hardlinks } from "./Hardlinks";
+import { LockedBy } from "./LockedBy";
 import { FileTable, type ChangeCell, type Column, type RiskCell, type ScoreCell, type SortKey } from "./FileTable";
 import { GridView, gridStep } from "./GridView";
 import { findTyped, keysOf, nextStaying, pageStep, typedKey } from "./listKeys";
@@ -444,6 +445,8 @@ export function changesOf(dirs: (string | null)[], removed: string[] = []): Chan
 // One trash at a time, across tabs: a second Delete while a long one runs (here, or in another
 // tab showing the same folder) would send the same paths again.
 const trashLock = { busy: false };
+/** How the reason starts when a program has an item, or one in it, open (TRASH_IN_USE in plans.rs). */
+const IN_USE_WHY = "다른 프로그램이 쓰고 있는";
 
 interface Menu {
   x: number;
@@ -550,6 +553,8 @@ type TabDialog =
   // v0.10.3: files with more than one name, found on disk and made separate again.
   | { kind: "hardlinks" }
   | { kind: "relocs" }
+  // Which programs have these files, or files in these folders, open.
+  | { kind: "lockedBy"; paths: string[] }
   | { kind: "relocate"; source: Entry }
   // v0.6: the AI settings, the plans, one plan (the AI panel is the side pane's 정리 도우미 now).
   // `thenAi`: opened from AI 검색's "AI 설정 열기": closed with a judge ready, the box turns to AI.
@@ -2696,6 +2701,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   const targetUp = target && !target.is_dir ? parentOf(target.path) : null;
   const targetParent = targetUp && pathKey(targetUp) !== pathKey(path) ? targetUp : null;
   const one = selectedEntries.length === 1 ? selectedEntries[0] : null;
+  const inUse = (trashFailed?.failed ?? []).filter(([, why]) => why.startsWith(IN_USE_WHY)).map(([at]) => at);
 
   // v0.10: "제거 (제어판처럼)…" for one folder of the list's menu (a folder's listing or search
   // results; not a folder read with administrator rights) that is an installed program's own: an
@@ -2864,6 +2870,14 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       </button>
     );
   };
+
+  /** "사용 중인 프로그램 찾기…" for these items; not for a whole drive. */
+  const lockedItem = (items: Entry[]) =>
+    items.every((i) => parentOf(i.path) !== null) && (
+      <button onClick={() => openDialog({ kind: "lockedBy", paths: items.map((i) => i.path) })} {...tip("lockedBy")}>
+        사용 중인 프로그램 찾기…
+      </button>
+    );
 
   // ---- v0.6: AI and plans ----
 
@@ -3865,6 +3879,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
           <button onClick={() => (setMenu(null), copyPaths([target]))} {...tip("copyPath")}>
             경로 복사
           </button>
+          {lockedItem([target])}
           {target.is_dir && (
             <>
               <hr />
@@ -3963,6 +3978,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
               <button onClick={() => (setMenu(null), copyPaths(selectedEntries))} {...tip("copyPath")}>
                 경로 복사
               </button>
+              {lockedItem(selectedEntries)}
               {one?.is_dir && (
                 <button onClick={() => openDialog({ kind: "relocate", source: one })} {...tip("relocate")}>
                   다른 드라이브로 옮기기…
@@ -4057,6 +4073,12 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
           {trashFailed.failed.length > 5 && (
             <p className="muted">외 {(trashFailed.failed.length - 5).toLocaleString()}개</p>
           )}
+          {/* This dialog comes back when that one closes. */}
+          {inUse.length > 0 && (
+            <button className="btn small" onClick={() => openDialog({ kind: "lockedBy", paths: inUse })} {...tip("lockedBy")}>
+              사용 중인 프로그램 찾기…
+            </button>
+          )}
           <div className="actions">
             {trashFailed.failed.some(([, why]) => !NO_RETRY_WHY.some((w) => why.startsWith(w))) && (
               <button onClick={() => doDelete(trashFailed.items, false)}>다시 시도</button>
@@ -4081,6 +4103,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       {dialog?.kind === "hardlinks" && (
         <Hardlinks scope={path} drives={p.drives} onClose={() => setDialog(null)} onReveal={revealFile} />
       )}
+      {dialog?.kind === "lockedBy" && <LockedBy paths={dialog.paths} onClose={() => setDialog(null)} />}
       {dialog?.kind === "relocs" && <Relocations onClose={() => setDialog(null)} />}
       {dialog?.kind === "relocate" && (
         <RelocateDialog

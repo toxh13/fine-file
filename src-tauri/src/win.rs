@@ -523,14 +523,19 @@ unsafe extern "system" {
 /// on this very file or folder, each named once. Empty when Windows does not
 /// tell; a process this account may not ask is left out.
 pub fn holders(path: &Path) -> Vec<String> {
-    // Asking for attributes alone, sharing all: in nobody's way, and in no
-    // handle's way.
-    let opened = std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(verbatim(path));
-    let Ok(file) = opened else { return Vec::new() };
+    let mut names: Vec<String> = Vec::new();
+    for name in holder_pids(path).unwrap_or_default().into_iter().filter_map(program_file) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The other processes with a handle on this very file or folder, or None when
+/// Windows does not tell. This process is left out: it has one while it asks.
+pub(crate) fn holder_pids(path: &Path) -> Option<Vec<u32>> {
+    let file = open_to_ask(path).ok()?;
     // FILE_PROCESS_IDS_USING_FILE_INFORMATION: a ULONG count, then that many
     // ULONG_PTR ids, each in a slot of its own.
     let mut list = vec![0usize; 64];
@@ -549,26 +554,29 @@ pub fn holders(path: &Path) -> Vec<String> {
         if status == STATUS_INFO_LENGTH_MISMATCH && list.len() < 1 << 16 {
             list.resize(list.len() * 4, 0);
         } else if status < 0 {
-            return Vec::new();
+            return None;
         } else {
             break;
         }
     }
     let count = unsafe { *list.as_ptr().cast::<u32>() } as usize;
     let me = std::process::id();
-    let mut names: Vec<String> = Vec::new();
-    for &pid in list.iter().skip(1).take(count) {
-        if pid as u32 == me {
-            continue;
-        }
-        let Some(image) = image_of(pid as u32) else { continue };
-        let Some(name) = Path::new(&image).file_name() else { continue };
-        let name = name.to_string_lossy().into_owned();
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    names
+    Some(list.iter().skip(1).take(count).map(|&pid| pid as u32).filter(|&pid| pid != me).collect())
+}
+
+/// `path` itself (a link as the link), opened for its attributes alone and
+/// sharing all: in nobody's way, and in no handle's way.
+pub(crate) fn open_to_ask(path: &Path) -> io::Result<File> {
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(verbatim(path))
+}
+
+/// The name of the program file a process runs (`orca-sidecar.exe`).
+pub(crate) fn program_file(pid: u32) -> Option<String> {
+    Some(Path::new(&image_of(pid)?).file_name()?.to_string_lossy().into_owned())
 }
 
 /// The program file a process runs, when Windows lets this account ask.
@@ -1257,10 +1265,15 @@ pub(crate) mod tests {
 
         /// A copy of this test binary with `dir` open and sharing all, as a file
         /// watcher has it: `dir` may be removed, a folder above it may not be moved.
+        /// A file is open for reading.
         pub(crate) fn watcher(dir: &Path) -> Holding {
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
             command.args(["--exact", "win::tests::holds_a_folder_for_another_test"]).env("FF_TEST_HOLD", dir);
             Holding::start(command, dir)
+        }
+
+        pub(crate) fn pid(&self) -> u32 {
+            self.0.id()
         }
 
         /// Gives the process as long as it takes to have `dir` open.
@@ -1287,9 +1300,11 @@ pub(crate) mod tests {
     #[test]
     fn holds_a_folder_for_another_test() {
         let Some(dir) = std::env::var_os("FF_TEST_HOLD") else { return };
+        // Restart Manager does not count a file open for its attributes alone.
+        let access = if Path::new(&dir).is_dir() { FILE_READ_ATTRIBUTES } else { GENERIC_READ };
         // std's default sharing: read, write and delete.
         let _open = std::fs::OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
+            .access_mode(access)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(dir)
             .unwrap();

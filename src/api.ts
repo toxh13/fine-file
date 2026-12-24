@@ -88,6 +88,26 @@ export interface IndexStale {
   reason: string;
 }
 
+/** A program that has one of the files asked about open. */
+export interface FileUser {
+  pid: number;
+  /** As the program calls itself, with its file's name when that differs; "fine-file (이 앱)" for this one. */
+  name: string;
+  /** A Windows service. */
+  service: boolean;
+}
+
+/** who_uses: each program once, by name. */
+export interface FileUsers {
+  users: FileUser[];
+  /** Files the answer is about. */
+  checked: number;
+  /** Files and folders this account may not open: nothing is known about them. */
+  skipped: number;
+  /** There were more than 2,000 files: the rest was not looked at. */
+  truncated: boolean;
+}
+
 export const api = {
   appInfo: () => invoke<{ version: string; elevated: boolean }>("app_info"),
   drives: () => invoke<DriveInfo[]>("get_drives"),
@@ -109,6 +129,8 @@ export const api = {
   /** Permanent delete; Windows asks first. `moved` holds what is no longer there. */
   deleteForever: (paths: string[]) => invoke<TrashResult>("delete_forever", { paths }),
   liveStatus: () => invoke<LiveStatus[]>("live_status"),
+  /** The programs with these files, or files in these folders, open. Only looks. */
+  whoUses: (paths: string[]) => invoke<FileUsers>("who_uses", { paths }),
 };
 
 export const events = {

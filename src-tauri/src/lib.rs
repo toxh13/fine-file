@@ -6,6 +6,7 @@ mod dups;
 mod index;
 mod judge;
 mod links;
+mod locks;
 mod mapview;
 mod mcp;
 mod meaning;
@@ -1474,6 +1475,12 @@ const BIN_DISABLED: &str = "이 드라이브는 휴지통을 쓰지 않도록 �
 const BIN_TOO_SMALL: &str = "휴지통보다 커서 지우지 않았어요. 휴지통 속성에서 최대 크기를 늘리면 옮길 수 있어요";
 const ODD_NAME: &str = "이름이 점(.)이나 공백으로 끝나는 항목은 휴지통으로 옮길 수 없어서 지우지 않았어요";
 
+/// The programs that have these files, or files in these folders, open (locks.rs).
+#[tauri::command]
+async fn who_uses(paths: Vec<String>) -> Result<locks::Usage, String> {
+    blocking(move || locks::who_uses(&paths)).await?
+}
+
 /// Moves items to the Recycle Bin. Never deletes permanently: on a drive
 /// without a Recycle Bin (network, USB stick, memory card, SUBST) Windows
 /// would destroy the item, so it is refused and reported in `failed`.
@@ -1828,6 +1835,7 @@ pub fn run() {
             resident::main_ready,
             resident::card_height,
             resident::hotkey_recording,
+            who_uses,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

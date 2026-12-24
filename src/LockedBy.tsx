@@ -1,0 +1,111 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, type FileUsers } from "./api";
+import { Dialog } from "./Duplicates";
+import { shown } from "./format";
+
+/**
+ * "사용 중인 프로그램 찾기…": the programs that have these files, or files in these folders, open.
+ * It only shows them; closing them is the user's to do.
+ */
+export function LockedBy({ paths, onClose }: { paths: string[]; onClose(): void }) {
+  const [answer, setAnswer] = useState<FileUsers | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(true);
+  // The latest question asked: an answer to an earlier one, or one after the dialog closed, is
+  // not shown.
+  const asked = useRef(0);
+
+  const check = useCallback(() => {
+    const ask = ++asked.current;
+    setChecking(true);
+    api.whoUses(paths).then(
+      (a) => {
+        if (ask !== asked.current) return;
+        setAnswer(a);
+        setError(null);
+        setChecking(false);
+      },
+      (e) => {
+        if (ask !== asked.current) return;
+        // What an earlier check found is not true of now.
+        setAnswer(null);
+        setError(String(e));
+        setChecking(false);
+      },
+    );
+  }, [paths]);
+
+  useEffect(() => {
+    check();
+    return () => {
+      asked.current++;
+    };
+  }, [check]);
+
+  const name = shown(paths[0].slice(paths[0].lastIndexOf("\\") + 1));
+  const users = answer?.users ?? [];
+  const nobody =
+    answer &&
+    !users.length &&
+    (answer.checked
+      ? "지금 이 파일을 쓰는 프로그램이 없어요"
+      : answer.skipped
+        ? "열 수 없는 항목이라 어떤 프로그램이 쓰는지 확인하지 못했어요"
+        : "확인할 파일이 없어요. 빈 폴더이거나 링크예요");
+
+  return (
+    <Dialog className="v04-dialog locked-by" title="사용 중인 프로그램 찾기" onClose={onClose} onBackdrop={onClose}>
+      <div className="dlg-head">
+        <h3>사용 중인 프로그램 찾기</h3>
+        <button className="dlg-close" aria-label="닫기" onClick={onClose}>
+          ✕
+        </button>
+      </div>
+      <div className="dlg-body">
+        <p className="locked-what" title={paths.length === 1 ? shown(paths[0]) : undefined}>
+          {paths.length === 1 ? name : `${name} 외 ${(paths.length - 1).toLocaleString()}개`}
+        </p>
+        {error && (
+          <div className="v04-error" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="locked-state" role="status">
+          {checking ? "확인하는 중…" : users.length ? `${users.length.toLocaleString()}개 프로그램이 쓰고 있어요` : nobody}
+        </div>
+        {users.length > 0 && (
+          <ul className="locked-users" aria-label="사용 중인 프로그램" aria-busy={checking}>
+            {users.map((u) => (
+              <li key={u.pid}>
+                <span className="locked-name">{u.name}</span>
+                {u.service && <span className="muted">Windows 서비스</span>}
+                <span className="locked-pid">PID {u.pid}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {answer?.truncated && (
+          <p className="v06-note">
+            <b>파일이 많아서 {(answer.checked + answer.skipped).toLocaleString()}개까지만 확인했어요.</b> 나머지 파일을 쓰는 프로그램은 나오지 않아요.
+          </p>
+        )}
+        {answer !== null && answer.skipped > 0 && (answer.checked > 0 || users.length > 0) && (
+          <p className="v06-note">열 수 없는 항목 {answer.skipped.toLocaleString()}개는 확인하지 못했어요. 이 계정에 권한이 없는 항목 등이에요.</p>
+        )}
+        <p className="v06-note">
+          관리자 권한으로 실행한 프로그램은 나오지 않을 수 있어요. 파일이 아니라 폴더만 열어 둔 프로그램(그 폴더에서 연 터미널 등)도 나오지 않아요.
+        </p>
+      </div>
+      <div className="dlg-foot">
+        <span className="spacer" />
+        {/* aria-disabled: a button that is disabled lets go of the focus. */}
+        <button className="btn" aria-disabled={checking} onClick={() => !checking && check()}>
+          다시 확인
+        </button>
+        <button className="btn" autoFocus onClick={onClose}>
+          닫기
+        </button>
+      </div>
+    </Dialog>
+  );
+}

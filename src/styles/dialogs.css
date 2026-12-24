@@ -1756,7 +1756,8 @@
   width: 520px;
 }
 
-.actions button[aria-disabled="true"] {
+.actions button[aria-disabled="true"],
+.dlg-foot button[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
 }
@@ -1783,4 +1784,56 @@
 
 .hotkey-problem:not(:empty) {
   margin-top: 6px;
+}
+
+/* ---- 사용 중인 프로그램 찾기 ---- */
+.modal.v04-dialog.locked-by {
+  width: 480px;
+}
+
+.locked-what {
+  margin: 0 0 8px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.locked-users {
+  margin: 8px 0 12px;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+}
+
+.locked-users[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+.locked-users li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 12px;
+  font-size: 12px;
+}
+
+.locked-users li + li {
+  border-top: 1px solid var(--line);
+}
+
+.locked-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.locked-pid {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
 }
