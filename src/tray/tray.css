@@ -1,0 +1,367 @@
+/* The tray card and the quick panel: small flyouts beside the taskbar. Colours come from tokens.css;
+   the window's own stylesheets are not loaded here. */
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* The popup is a window without a frame: Windows 11 rounds it, and its edge is drawn here. */
+html,
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--panel);
+  user-select: none;
+  cursor: default;
+  /* Korean breaks between words, not inside one; a long path still breaks where it says so. */
+  word-break: keep-all;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  border: none;
+  border-radius: var(--radius-s);
+  background: none;
+  transition: background-color var(--ease);
+}
+
+button:hover {
+  background: var(--hover);
+}
+
+h1,
+h2,
+p,
+ul {
+  margin: 0;
+  padding: 0;
+  font-size: inherit;
+  list-style: none;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- both: a drive ---- */
+.drive-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.use-bar {
+  flex: none;
+  width: 96px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.use-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.use-bar span.full {
+  background: var(--danger);
+}
+
+.use-percent {
+  flex: none;
+  width: 36px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.use-percent.full {
+  color: var(--danger);
+}
+
+.use-none {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ---- the card ---- */
+.card {
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.card-drives li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 24px;
+}
+
+.card-jobs {
+  margin-top: 6px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-jobs .waiting {
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.card-hints {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
+/* ---- the quick panel ---- */
+.quick {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  border: 1px solid var(--line-strong);
+}
+
+.quick-search {
+  position: relative;
+  flex: none;
+  padding: 12px 12px 10px;
+}
+
+.quick-search svg {
+  position: absolute;
+  left: 23px;
+  top: 22px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.quick-search input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px 0 34px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  outline: none;
+}
+
+.quick-search input:focus {
+  border-color: var(--accent);
+  box-shadow: inset 0 -1px 0 var(--accent);
+}
+
+.quick-search input::placeholder {
+  color: var(--muted);
+}
+
+.quick-problem {
+  flex: none;
+  margin: 0 12px 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-s);
+  background: var(--err-bg);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.quick-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0 6px 8px;
+  overflow-y: auto;
+}
+
+.quick-body h2 {
+  padding: 8px 8px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.quick-none {
+  padding: 4px 8px 6px;
+  color: var(--muted);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 4px 8px;
+  border-radius: var(--radius-s);
+  text-align: left;
+}
+
+.row:not(.still):hover {
+  background: var(--hover);
+}
+
+.row[aria-selected="true"] {
+  background: var(--sel);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.row[aria-selected="true"] .row-note {
+  color: var(--text);
+}
+
+/* Found for what was typed before: Enter waits for the new list. */
+.old .row[aria-selected="true"] {
+  background: none;
+}
+
+.row-sign {
+  flex: none;
+  display: grid;
+  color: var(--muted);
+}
+
+.row-sign.folder {
+  color: var(--accent-text);
+}
+
+.row-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 17px;
+}
+
+.row-name,
+.row-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.row.still {
+  font-variant-numeric: tabular-nums;
+}
+
+.row.waiting .row-name {
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.quick-more {
+  padding: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.quick-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 72px 20px 0;
+  text-align: center;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.quick-empty button {
+  margin-top: 8px;
+}
+
+.quick-drive {
+  padding: 0 8px;
+}
+
+.quick-drive-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+}
+
+.quick-failed {
+  padding-bottom: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.plain {
+  flex: none;
+  min-width: 76px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  font-size: 12px;
+}
+
+.plain[aria-disabled="true"] {
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+.plain[aria-disabled="true"]:hover {
+  background: none;
+}
+
+.quick-unscanned {
+  flex: none;
+  min-width: 76px;
+  font-size: 12px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.quick-foot {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.quick-foot button {
+  flex: 1;
+  height: 32px;
+}

@@ -5,6 +5,9 @@ import { test } from "node:test";
 const SRC = new URL("../src/", import.meta.url);
 const STYLES = new URL("styles/", SRC);
 
+/** The tray popups' own stylesheet: with tokens.css, all they load. */
+const TRAY = "../tray/tray.css";
+
 const uncomment = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 /** Read when a test asks, so a missing file fails that test and says so. */
 const read = (name: string) => uncomment(readFileSync(new URL(name, STYLES), "utf8"));
@@ -128,13 +131,30 @@ test("text keeps 4.5:1 on what it is drawn on, light and dark", () => {
 });
 
 test("every variable used is defined", () => {
-  const all = sheets();
+  const all = [...sheets(), { name: TRAY, css: read(TRAY) }];
   const defined = new Set(all.flatMap(({ css }) => [...css.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1])));
   // Set by the components on an element; the css gives the value until then.
   const runtime = new Set(["--preview-w", "--transfers-h", "--h", "--dot"]);
   for (const { name, css } of all)
     for (const [, v, next] of css.matchAll(/var\(\s*(--[\w-]+)\s*([,)])/g))
       assert.ok(defined.has(v) || (runtime.has(v) && next === ","), `${name} uses ${v}`);
+});
+
+test("the tray popups draw in the tokens' colours, text at 4.5:1 on every ground", () => {
+  const css = read(TRAY);
+  assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|\brgba?\(/i);
+  const used = (rules: string, property: string) => [...rules.matchAll(new RegExp(`(?<![\\w-])${property}:\\s*var\\(--([\\w-]+)\\)`, "g"))].map((m) => m[1]);
+  // The bar of a drive carries no text.
+  const written = css.replace(/\.use-bar[^{]*\{[^}]*\}/g, "");
+  const texts = new Set(["text", ...used(written, "color")]);
+  const grounds = new Set(used(written, "background"));
+  assert.ok(texts.has("muted") && grounds.has("panel") && grounds.has("sel"));
+  for (const [theme, vars] of Object.entries(themes()))
+    for (const text of texts)
+      for (const ground of grounds) {
+        const c = contrast(vars[`--${text}`] ?? "", vars[`--${ground}`] ?? "");
+        assert.ok(c >= 4.5, `${theme}: --${text} on --${ground} is ${c.toFixed(2)}:1`);
+      }
 });
 
 test("one entry brings in the stylesheets, tokens first", () => {
@@ -144,6 +164,8 @@ test("one entry brings in the stylesheets, tokens first", () => {
     .filter((f) => /\.tsx?$/.test(f))
     .flatMap((f) => [...readFileSync(new URL(f, SRC), "utf8").matchAll(/^import\s+"([^"]+\.css)"/gm)].map((m) => `${f}: ${m[1]}`));
   assert.deepEqual(css, ["main.tsx: ./styles/index.css"]);
+  const popups = [...readFileSync(new URL("tray/shared.tsx", SRC), "utf8").matchAll(/^import\s+"([^"]+\.css)"/gm)].map((m) => m[1]);
+  assert.deepEqual(popups, ["../styles/tokens.css", "./tray.css"]);
 });
 
 test("a selector has one rule, not one per file that wanted a change", () => {

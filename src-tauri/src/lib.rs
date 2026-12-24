@@ -1826,6 +1826,7 @@ pub fn run() {
             resident::open_settings,
             resident::main_ready,
             resident::card_height,
+            resident::hotkey_recording,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

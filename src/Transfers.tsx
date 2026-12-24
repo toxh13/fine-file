@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, ops, opEvents, type Conflict, type ConflictChoice, type JobInfo } from "./api";
 import { formatDate, formatSize, parentOf, shown, typeLabel } from "./format";
+import { isActive, progress } from "./jobs";
 
 type Toast = (text: string, kind?: "info" | "error") => void;
 
@@ -31,8 +32,6 @@ const KEEP_FINISHED = 10;
  */
 const LOST_AFTER = 1500;
 
-const isActive = (s: JobInfo["state"]) => s === "running" || s === "waiting";
-
 /** Items that went wrong; `errors` may hold only the newest of them while the job runs. */
 const errorCount = (j: JobInfo) => Math.max(j.error_count ?? 0, j.errors.length);
 
@@ -55,13 +54,6 @@ function baseName(p: string): string {
 function dirOf(p: string): string {
   const i = p.replace(/[\\/]+$/, "").lastIndexOf("\\");
   return i < 0 ? "" : p.slice(0, i);
-}
-
-/** Done fraction by bytes, by items when there are no bytes to count, null while unknown. */
-function progress(j: JobInfo): number | null {
-  if (j.total_bytes > 0) return Math.min(1, j.done_bytes / j.total_bytes);
-  if (j.total_items > 0) return Math.min(1, j.done_items / j.total_items);
-  return null;
 }
 
 function formatEta(s: number): string {
@@ -609,6 +601,9 @@ async function lookUp(path: string): Promise<Found | null> {
   return { isDir: e.is_dir, reparse: e.reparse, size: e.is_dir && listing.indexed ? e.size : null };
 }
 
+/** The one dialog drawn over a conflict's (CloseQuestion). */
+const OVER_CONFLICT = ".modal.close-question";
+
 const KIND_DIFFERS = "종류가 달라서 덮어쓰지 않아요";
 
 /** One side's kind as far as it is known; `link` is null while (or when) it cannot be told. */
@@ -691,12 +686,15 @@ function ConflictDialog({ c, op, more, onAnswer }: ConflictProps) {
   // that opens there, say), where Enter or Space would act. Focused here, not with autoFocus:
   // Transfers notes where the focus was first, to give it back.
   useEffect(() => {
-    first.current?.focus();
+    // The question about closing the window (App) lies over this one, and is answered first.
+    const over = (t: EventTarget | null) => t instanceof Element && t.closest(OVER_CONFLICT) !== null;
+    if (!document.querySelector(OVER_CONFLICT)) first.current?.focus();
     // A disabled control (overwrite, for items of different kinds) cannot take the focus.
     const controls = () =>
       Array.from(box.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)") ?? []);
     const block = (ev: KeyboardEvent) => {
       ev.stopPropagation();
+      if (over(ev.target)) return;
       if (ev.key === "F5") ev.preventDefault();
       if (ev.key !== "Tab") return;
       const list = controls();
@@ -707,6 +705,7 @@ function ConflictDialog({ c, op, more, onAnswer }: ConflictProps) {
       list[next].focus();
     };
     const keepIn = (ev: FocusEvent) => {
+      if (over(ev.target)) return;
       if (ev.target instanceof Node && box.current && !box.current.contains(ev.target)) first.current?.focus();
     };
     window.addEventListener("keydown", block, true);

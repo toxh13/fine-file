@@ -1039,6 +1039,11 @@ export const resident = {
   mainReady: () => invoke<Waiting>("main_ready"),
   /** Tray card, whenever its height changes: how high its content is, in CSS pixels. */
   cardHeight: (height: number) => invoke<void>("card_height", { height }),
+  /**
+   * The settings wait for a new hotkey, or no longer do: meanwhile the present one comes as
+   * `hotkeyPressed` and opens no panel (Windows never lets the page see its keys).
+   */
+  hotkeyRecording: (on: boolean) => invoke<void>("hotkey_recording", { on }),
 };
 
 export const residentEvents = {
@@ -1047,6 +1052,8 @@ export const residentEvents = {
   openFolder: (f: (path: string) => void): Promise<UnlistenFn> =>
     listen<{ path: string }>("open-folder", (e) => f(e.payload.path)),
   openSettings: (f: () => void): Promise<UnlistenFn> => listen("open-settings", () => f()),
+  /** Main page, while it records a hotkey: the present one was pressed. */
+  hotkeyPressed: (f: () => void): Promise<UnlistenFn> => listen("hotkey-pressed", () => f()),
   /** Quick panel: it was shown again. The first time may come before the page listens. */
   quickShown: (f: () => void): Promise<UnlistenFn> => listen("quick-shown", () => f()),
 };

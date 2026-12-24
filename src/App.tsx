@@ -7,7 +7,10 @@ import {
   ops,
   opEvents,
   planEvents,
+  places as placesApi,
   plans,
+  resident,
+  residentEvents,
   v07,
   v07Events,
   type ClipboardFiles,
@@ -22,7 +25,6 @@ import {
   TipTexts,
   VIEWS,
   changesOf,
-  isLetter,
   tip,
   type AiState,
   type Changes,
@@ -31,8 +33,11 @@ import {
   type PaneTab,
   type View,
 } from "./Explorer";
+import { AppSettingsDialog, CloseQuestion } from "./AppSettings";
 import { DriveCards, LIVE_LABEL } from "./DriveCards";
 import { FirstRunGuide, Help, firstRunDone } from "./Help";
+import { isLetter } from "./page";
+import { saveRecent } from "./recent";
 import { dragOverWindow, keysNow, pagePoint, takeOwnDrop, trackModifiers } from "./shell";
 import { FavoritesSection, SidebarSection, pinDropAt, sideNavKeys, usePlaces } from "./Sidebar";
 import { TitleBar } from "./TitleBar";
@@ -155,6 +160,9 @@ interface Paste {
 /** The marked drop target while files are dragged over the window (see the drop below). */
 const DROP_MARK = "drop-target";
 
+/** How long a tab stays on a folder before it counts as a recent one: longer than passing through it. */
+const RECENT_AFTER = 1000;
+
 /** On the page's root while files are dragged over the window: 즐겨찾기 makes room to pin them. */
 const FILE_DRAG = "file-drag";
 
@@ -243,6 +251,12 @@ export default function App() {
   const openHelp = useCallback((topic?: string) => setHelp({ topic }), []);
   // v0.8: the update settings (sidebar "업데이트"); the offer itself is UpdateBanner's.
   const [updateOpen, setUpdateOpen] = useState(false);
+  // The app in the tray: its settings (sidebar "앱 설정"), and the question at the first close.
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [closeAsked, setCloseAsked] = useState(false);
+  // What the quick panel asked to be shown: waits until the tabs of last time are back.
+  const [toShow, setToShow] = useState<{ path: string } | null>(null);
+  const [started, setStarted] = useState(false);
   // Only whether a new version is offered: the download's progress does not draw the window again.
   const updateOffered = useUpdateOffered();
 
@@ -403,7 +417,9 @@ export default function App() {
       const made = list.map((t) => ({ ...t, id: nextTab.current++ }));
       setTabs(made);
       if (made.length) setActiveId(made[saved?.active ?? 0].id);
-    })().catch((e) => toast(String(e), "error"));
+    })()
+      .catch((e) => toast(String(e), "error"))
+      .finally(() => setStarted(true));
   }, [toast, refreshLive]);
 
   // The open tabs come back next time.
@@ -525,6 +541,7 @@ export default function App() {
     });
     lastOpened.current = { from, id };
     if (show) setActiveId(id);
+    return id;
   }, []);
 
   // The last tab stays. Closing the one shown shows the one to its right (or left, at the end).
@@ -550,6 +567,107 @@ export default function App() {
         : ts,
     );
   }, []);
+
+  // ---- the app in the tray ----
+
+  // The app sends these only once told that the page listens, and hands over then what came up
+  // before (a folder the quick panel asked for while the window was still loading). Told once per
+  // load: StrictMode's first run of this effect is over by the time its listeners are there.
+  useEffect(() => {
+    let gone = false;
+    const show = (path: string) => {
+      dropQuestion();
+      setToShow({ path });
+    };
+    const settings = () => {
+      dropQuestion();
+      setSettingsOpen(true);
+    };
+    // The question is about closing; turning to something else in the window answers "not now".
+    const dropQuestion = () => {
+      setCloseAsked(false);
+      resident.closeCancelled().catch(() => {});
+    };
+    const ask = () => {
+      // Not over the settings, which say the same and would be out of date once it is answered.
+      setSettingsOpen(false);
+      setCloseAsked(true);
+    };
+    const subs = [residentEvents.openFolder(show), residentEvents.openSettings(settings), residentEvents.closeAsked(ask)];
+    Promise.all(subs)
+      .then(async () => {
+        if (gone) return;
+        const waiting = await resident.mainReady();
+        if (waiting.closeAsked) ask();
+        if (waiting.settings) settings();
+        if (waiting.path) show(waiting.path);
+      })
+      // Outside Tauri (a plain browser preview) there is nothing to listen to.
+      .catch(() => {});
+    return () => {
+      gone = true;
+      for (const s of subs) s.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, []);
+
+  // A folder from the quick panel: the tab that is on it already, else a new one. A file shows
+  // selected in its folder.
+  const tabsRef = useRef(tabs);
+  useLayoutEffect(() => {
+    tabsRef.current = tabs;
+  });
+  const [toReveal, setToReveal] = useState<{ id: number; file: string } | null>(null);
+  useEffect(() => {
+    if (!toShow || !started) return;
+    let gone = false;
+    (async () => {
+      // A share that does not answer is not waited for; it is taken for a folder, as what is asked for mostly is.
+      const slow = new Promise<"dir">((r) => setTimeout(() => r("dir"), 400));
+      const kind = await Promise.race([placesApi.pathKind(toShow.path).catch(() => "dir" as const), slow]);
+      if (gone) return;
+      setToShow(null);
+      // A dialog of the tab shown is answered first, and takes the keys as long as it is there.
+      if (handles.current.get(activeRef.current)?.busy()) {
+        toast("열려 있는 창을 먼저 닫아 주세요. 그다음 다시 열면 돼요");
+        return;
+      }
+      setHelp(null);
+      setUpdateOpen(false);
+      setSettingsOpen(false);
+      const dir = kind === "file" ? (parentOf(toShow.path) ?? toShow.path) : toShow.path;
+      const key = pathKey(dir);
+      const on = (t: Tab) => pathKey(t.path) === key;
+      const there = tabsRef.current.find((t) => t.id === activeRef.current && on(t)) ?? tabsRef.current.find(on);
+      if (there) {
+        setActiveId(there.id);
+        // It may show search results: back to the folder itself.
+        handles.current.get(there.id)?.navigate(dir);
+      }
+      const id = there?.id ?? openTab(dir, true);
+      if (kind === "file" && id !== undefined) setToReveal({ id, file: toShow.path });
+    })();
+    return () => {
+      gone = true;
+    };
+  }, [toShow, started, openTab, toast]);
+  // Once the tab is there: a new one has no handle before it is drawn.
+  useEffect(() => {
+    if (!toReveal) return;
+    setToReveal(null);
+    handles.current.get(toReveal.id)?.reveal(toReveal.file);
+  }, [toReveal]);
+
+  // The quick panel's recent folders: where the tab shown stays, not each folder on the way there.
+  const shownPath = tabs.find((t) => t.id === activeId)?.path;
+  useEffect(() => {
+    if (!shownPath) return;
+    const t = setTimeout(async () => {
+      // A tab of last time can be on a folder that is no longer there.
+      const kind = await placesApi.pathKind(shownPath).catch(() => "dir" as const);
+      if (kind === "dir") saveRecent(shownPath);
+    }, RECENT_AFTER);
+    return () => clearTimeout(t);
+  }, [shownPath]);
 
   // The tab shown stays in sight when there are more tabs than fit.
   useEffect(() => {
@@ -1316,6 +1434,9 @@ export default function App() {
             <button className="place" data-side-nav="" onClick={() => setUpdateOpen(true)} {...tip("update")}>
               업데이트{updateOffered ? " · 새 버전" : ""}
             </button>
+            <button className="place" data-side-nav="" onClick={() => setSettingsOpen(true)} {...tip("appSettings")}>
+              앱 설정
+            </button>
             <button className="place" data-side-nav="" onClick={() => openHelp()} {...tip("help")}>
               도움말 (F1)
             </button>
@@ -1374,7 +1495,18 @@ export default function App() {
       <TipTexts />
       {help && <Help topic={help.topic} onClose={() => setHelp(null)} />}
       {updateOpen && <UpdateSettingsDialog onClose={() => setUpdateOpen(false)} />}
+      {settingsOpen && <AppSettingsDialog onClose={() => setSettingsOpen(false)} />}
       {guide && <FirstRunGuide onDone={() => setGuide(false)} />}
+      {/* Last, so over any other dialog: the window was asked to close. */}
+      {closeAsked && (
+        <CloseQuestion
+          onCancel={() => {
+            setCloseAsked(false);
+            resident.closeCancelled().catch(() => {});
+          }}
+          onDone={() => setCloseAsked(false)}
+        />
+      )}
 
       <div className="toasts">
         {toasts.map((t) => (

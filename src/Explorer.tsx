@@ -50,6 +50,7 @@ import { findTyped, keysOf, nextStaying, pageStep, typedKey } from "./listKeys";
 import { childTowards, cutSpots, keepSpot, sameLayout, spotAt, type Layout, type Spot } from "./spots";
 import { HELP_TIPS } from "./Help";
 import { MapView } from "./MapView";
+import { isLetter } from "./page";
 import { PlansInbox, PlanView } from "./PlanView";
 import { Preview } from "./Preview";
 import { Programs } from "./Programs";
@@ -381,16 +382,6 @@ const SORT_BY: Record<Exclude<SortKey, "change" | "score">, SortBy<Entry>> = {
   location: { text: (e) => e.path },
 };
 
-/**
- * Whether a shortcut's letter key is `letter` (lower case). By the character first, so other
- * layouts (Dvorak) keep their letters; by the key's place when the character is no Latin letter
- * (the Korean IME in 한글 mode).
- */
-export function isLetter(ev: KeyboardEvent, letter: string): boolean {
-  const k = ev.key.toLowerCase();
-  return /^[a-z]$/.test(k) ? k === letter : ev.code === `Key${letter.toUpperCase()}`;
-}
-
 /** The menu key, or Shift+F10: Windows' keys for a context menu. */
 const isMenuKey = (ev: KeyboardEvent) =>
   (ev.key === "ContextMenu" && !ev.ctrlKey && !ev.altKey) ||
@@ -682,6 +673,8 @@ export interface ExplorerHandle {
   resync: () => void;
   /** A dialog of this tab is open, so the tab shortcuts wait. */
   busy: () => boolean;
+  /** Opens a file's folder in this tab, with the file selected. */
+  reveal: (file: string) => void;
   /** Files dropped on this tab, not on a folder row in it: where they go; null to leave them (a dialog is open). */
   dropTarget: () => DropInto | null;
   /** The sidebar's "프로그램 정리": opens it over this tab (not while a dialog of the tab is open). */
@@ -1369,9 +1362,18 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     setDialog({ kind: "programs" });
   }, []);
 
+  const revealRef = useRef<(file: string) => void>(() => {});
   useImperativeHandle(
     ref,
-    () => ({ navigate, apply, resync, busy: () => busyRef.current, dropTarget: () => dropRef.current, openPrograms }),
+    () => ({
+      navigate,
+      apply,
+      resync,
+      busy: () => busyRef.current,
+      reveal: (file) => revealRef.current(file),
+      dropTarget: () => dropRef.current,
+      openPrograms,
+    }),
     [navigate, apply, resync, openPrograms],
   );
 
@@ -2090,6 +2092,10 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     setReveal({ dir: pathKey(dir), file: pathKey(file) });
     navigate(dir);
   };
+
+  useLayoutEffect(() => {
+    revealRef.current = revealFile;
+  });
 
   // The address typed: a folder opens; a file is shown selected in its folder (it is not run).
   const goTyped = async (to: string) => {

@@ -79,6 +79,7 @@ const RUN_APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\
 const HOTKEY_BAD: &str = "쓸 수 없는 단축키예요. Ctrl, Alt, Win 중 하나와 다른 키를 함께 눌러 주세요";
 const HOTKEY_TAKEN: &str = "다른 프로그램이 이미 쓰고 있는 단축키예요. 다른 조합으로 바꿔 주세요";
 const NO_TRAY: &str = "알림 영역에 아이콘이 없어서 창을 숨기지 않았어요";
+const NOT_MAIN: &str = "이 화면에서는 할 수 없는 일이에요";
 
 // ---- app.json --------------------------------------------------------------------
 
@@ -315,6 +316,9 @@ pub struct Resident {
     /// taken on the UI thread, which a change waits for (the hotkey).
     changing: Mutex<()>,
     hotkey: Mutex<Hotkey>,
+    /// The settings are taking down a new hotkey: the one there is now goes
+    /// to them (`hotkey-pressed`) instead of opening the panel.
+    recording: AtomicBool,
     /// The page was sent `close-asked` and has not answered.
     close_asked: AtomicBool,
     page: Mutex<Page>,
@@ -330,6 +334,7 @@ impl Default for Resident {
             settings: Mutex::default(),
             changing: Mutex::default(),
             hotkey: Mutex::default(),
+            recording: AtomicBool::new(false),
             close_asked: AtomicBool::new(false),
             page: Mutex::default(),
             to_worker,
@@ -476,17 +481,29 @@ pub async fn open_settings(app: AppHandle) {
     }
 }
 
-/// The main page listens from now on; what came up before is handed over, once.
+/// The main page listens from now on; what came up before is handed over,
+/// once. To the main window only: another page would take it away.
 #[tauri::command]
-pub async fn main_ready(app: AppHandle) -> Waiting {
+pub async fn main_ready(app: AppHandle, window: WebviewWindow) -> Result<Waiting, String> {
+    if window.label() != MAIN {
+        return Err(NOT_MAIN.into());
+    }
     let state = app.state::<Resident>();
     let mut page = state.page.lock().unwrap();
     page.ready = true;
-    Waiting {
+    Ok(Waiting {
         path: page.path.take(),
         settings: std::mem::take(&mut page.settings),
         close_asked: state.close_asked.load(Ordering::SeqCst),
-    }
+    })
+}
+
+/// The settings begin or stop waiting for a new hotkey to be pressed.
+/// Windows hands the present one to the app, never to the page, so the page
+/// could not tell that it was pressed.
+#[tauri::command]
+pub async fn hotkey_recording(app: AppHandle, on: bool) {
+    app.state::<Resident>().recording.store(on, Ordering::SeqCst);
 }
 
 /// The card's page says how high its content is (CSS pixels).
@@ -523,7 +540,14 @@ fn apply_hotkey(app: &AppHandle, wanted: Option<&str>) {
     let registered = wanted.and_then(|key| {
         let Some(key) = key else { return Ok(None) };
         let pressed = |app: &AppHandle, _: &Shortcut, event: ShortcutEvent| {
-            if event.state == ShortcutState::Pressed {
+            if event.state != ShortcutState::Pressed {
+                return;
+            }
+            // Only while the settings are in front, so a page that never said it stopped takes nothing.
+            let recording = app.state::<Resident>().recording.load(Ordering::SeqCst);
+            if recording && app.get_webview_window(MAIN).is_some_and(|w| w.is_focused().unwrap_or(false)) {
+                let _ = app.emit_to(MAIN, "hotkey-pressed", ());
+            } else {
                 send(app, Msg::Hotkey);
             }
         };
@@ -619,7 +643,11 @@ pub fn focus_lost(app: &AppHandle, label: &str) {
 pub fn page_load(app: &AppHandle, label: &str, event: PageLoadEvent) {
     match (label, event) {
         // A page that loads again listens to nothing until it says so.
-        (MAIN, PageLoadEvent::Started) => app.state::<Resident>().page.lock().unwrap().ready = false,
+        (MAIN, PageLoadEvent::Started) => {
+            let state = app.state::<Resident>();
+            state.page.lock().unwrap().ready = false;
+            state.recording.store(false, Ordering::SeqCst);
+        }
         (CARD | QUICK, PageLoadEvent::Finished) => send(app, Msg::Loaded(label.into())),
         _ => {}
     }
@@ -773,6 +801,10 @@ impl Popup {
     }
 
     fn build(&self, app: &AppHandle) -> tauri::Result<()> {
+        // The dev server serves the pages itself, and nothing is embedded then.
+        if !tauri::is_dev() && !has_page(app.asset_resolver().iter().map(|(name, _)| name), self.page) {
+            return Err(tauri::Error::AssetNotFound(self.page.into()));
+        }
         WebviewWindowBuilder::new(app, self.label, WebviewUrl::App(self.page.into()))
             .title("fine-file")
             .inner_size(self.size.0, self.size.1)
@@ -807,6 +839,7 @@ impl Popup {
         self.stage = Stage::Shown(Instant::now());
         // Again for a new window, which Tauri was still sizing the first time.
         self.put(app);
+        page_visible(&window, true);
         if self.label == CARD {
             show_without_focus(&window, true);
         } else {
@@ -827,6 +860,7 @@ impl Popup {
             } else {
                 let _ = window.hide();
             }
+            page_visible(&window, false);
         }
     }
 
@@ -852,6 +886,13 @@ impl Popup {
             _ => None,
         }
     }
+}
+
+/// Whether `page` is among the embedded files. Looked for in their list:
+/// asked for by name, a page that is missing comes back as index.html, and
+/// the popup would show the whole app in a small window.
+fn has_page<S: AsRef<str>>(mut files: impl Iterator<Item = S>, page: &str) -> bool {
+    files.any(|f| f.as_ref().trim_start_matches('/') == page)
 }
 
 /// Moves and sizes a window so that what it shows is at `at` with `size`
@@ -885,6 +926,13 @@ fn show_without_focus(window: &WebviewWindow, show: bool) {
     let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     let flags = if show { keep | SWP_SHOWWINDOW } else { keep | SWP_NOZORDER | SWP_HIDEWINDOW };
     unsafe { SetWindowPos(hwnd.0 as HWND, HWND_TOPMOST, 0, 0, 0, 0, flags) };
+}
+
+/// Tells the page whether it is seen (`document.visibilityState`), which
+/// WebView2 does not find out from its window: a hidden popup reads nothing.
+fn page_visible(window: &WebviewWindow, visible: bool) {
+    let page: &tauri::Webview = window.as_ref();
+    let _ = if visible { page.show() } else { page.hide() };
 }
 
 struct Worker {
@@ -1188,6 +1236,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_popup_needs_a_page_of_its_own() {
+        let files = ["/index.html", "/assets/quick.html.js", "/tray-card.html"];
+        assert!(has_page(files.iter(), "tray-card.html"));
+        assert!(!has_page(files.iter(), "quick.html"));
     }
 
     struct Dir(PathBuf);

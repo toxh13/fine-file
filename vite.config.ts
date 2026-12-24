@@ -8,6 +8,13 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(() => ({
   plugins: [react()],
 
+  // The window, and the two popups of the tray icon (src-tauri/src/resident.rs opens them by name).
+  build: {
+    rollupOptions: {
+      input: ["index.html", "tray-card.html", "quick.html"],
+    },
+  },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors
