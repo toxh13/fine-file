@@ -25,8 +25,11 @@ const RECHECK_MS = 60_000;
 /** A pin at the end of the pinned folders. */
 const END = Number.MAX_SAFE_INTEGER;
 
-/** The sidebar's foldable sections (PlacesConfig.collapsed). */
-export type SectionId = "quick" | "drives" | "tools";
+/**
+ * The sidebar's foldable sections (PlacesConfig.collapsed). An older places.json may name "drives"
+ * too: the drives are cards now (DriveCards), and the name is kept there unused.
+ */
+export type SectionId = "quick" | "tools";
 
 const EMPTY: PlacesConfig = { pinned: [], hidden: [], collapsed: [], imported_explorer: false };
 
@@ -692,20 +695,25 @@ export function pinDropAt(el: Element, y: number): PinDrop | null {
 // ---- keyboard ---------------------------------------------------------------------------
 
 /**
+ * Delete (Shift+Delete too), F2 and the menu key belong to the file list (delete, rename, the
+ * Windows menu of the selected file): never from anywhere in the sidebar or the drive cards. Inputs
+ * (the pinned-name box) keep them. True when the key was one of these, and stopped.
+ */
+export function listKeyStopped(ev: React.KeyboardEvent<HTMLElement>): boolean {
+  const typing = ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement;
+  if ((ev.key !== "Delete" && ev.key !== "F2" && !isMenuKey(ev)) || typing) return false;
+  if (isMenuKey(ev)) ev.preventDefault();
+  ev.stopPropagation();
+  return true;
+}
+
+/**
  * ↑ ↓ Home End move through the sidebar's section headers and items (data-side-nav), as in
  * Explorer's navigation pane. For the sidebar's onKeyDown; the keys stop there, so the list of the
  * tab does not move too.
  */
 export function sideNavKeys(ev: React.KeyboardEvent<HTMLElement>) {
-  // Delete (Shift+Delete too), F2 and the menu key belong to the file list (delete, rename, the
-  // Windows menu of the selected file): never from anywhere in the sidebar. Inputs (the
-  // pinned-name box) keep them.
-  const typing = ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement;
-  if ((ev.key === "Delete" || ev.key === "F2" || isMenuKey(ev)) && !typing) {
-    if (isMenuKey(ev)) ev.preventDefault();
-    ev.stopPropagation();
-    return;
-  }
+  if (listKeyStopped(ev)) return;
   if (ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
   const t = ev.target as HTMLElement;
   if (!t.hasAttribute("data-side-nav")) return;
@@ -828,7 +836,7 @@ function PinGlyph() {
   );
 }
 
-function Chevron() {
+export function Chevron() {
   return (
     <svg
       width="10"

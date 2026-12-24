@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ai,
   aiEvents,
@@ -699,6 +700,8 @@ export interface ExplorerProps {
   scanning: string | null;
   onScan: (letter: string) => void;
   refreshDrives: () => Promise<unknown>;
+  /** The title bar's middle, where the tab shown draws its search box; null until it is there. */
+  searchSlot: HTMLElement | null;
   /** Banners shared by every tab (live updates lost), shown under the toolbar. */
   banners: React.ReactNode;
   /** The side pane: only the tab shown draws it. */
@@ -1336,7 +1339,8 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
   }, [active, reloadLive, refreshTree]);
 
   // Hidden: menus close, and keys typed next belong to the tab shown, not to a box left focused
-  // here (a name being edited is saved, as a click elsewhere would save it).
+  // here (a name being edited is saved, as a click elsewhere would save it). The search box is not
+  // in `root`: it goes from the title bar with the tab, and its focus with it.
   useEffect(() => {
     if (active) return;
     setMenu(null);
@@ -1646,8 +1650,8 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     return h && { score: h.score, label: h.label, by: JUDGE_NAME[jevEngine] };
   };
   const aliasOf = (e: Entry) => jevRes?.hits.get(e.path)?.label;
-  // The size bar of an AI 검색's rows (by score, not size): the biggest of them.
-  const jevBar = useMemo(() => (jevRes ? rows.reduce((m, e) => Math.max(m, e.size), 0) : 0), [jevRes, rows]);
+  // What an AI 검색's sizes are drawn against (its rows go by score, not size): the biggest of them.
+  const jevMost = useMemo(() => (jevRes ? rows.reduce((m, e) => Math.max(m, e.size), 0) : 0), [jevRes, rows]);
 
   /**
    * The AI settings and keys as saved now, not as this window last read them (another window may
@@ -2530,8 +2534,9 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
       // button's own; moving through the rows takes the keyboard back.
       const onButton = t instanceof HTMLButtonElement;
       const plain = !ev.ctrlKey && !ev.altKey && !ev.metaKey;
-      // The sidebar's own keys: it scrolls with them, and its letters are not for the list.
-      const inSidebar = t.closest(".sidebar") !== null;
+      // The sidebar's own keys: it scrolls with them, and its letters are not for the list. The
+      // drive cards' too.
+      const inSidebar = t.closest(".sidebar, .drives") !== null;
       const paged = plain && !inSidebar ? pageStep(ev.key, focus, rows.length, page) : null;
       const letter = plain ? typedKey(ev) : null;
       // Icons: all four arrows, Up and Down by a row.
@@ -3072,7 +3077,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     );
   };
 
-  // ---- the toolbar: the address and the search, and under them the command bar ----
+  // ---- the toolbar: the address, and under it the command bar; the search, in the title bar ----
 
   const diffTitle = searching
     ? "검색 결과에는 크기 변화 열이 없어요"
@@ -3200,11 +3205,84 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     },
   ];
 
+  // v0.10: one box, two modes: [이름 | AI], each with its own text and results. It is drawn in the
+  // title bar (a portal), for the tab shown only; its state stays here with the tab.
+  const search = (
+      <div
+        className={`search modes${aiMode ? " meaning" : ""}${aiMode && jevBusy ? " busy" : ""}`}
+        // Drawn outside `root`, still this tab's: files dropped on it go where the tab takes them, and
+        // a press between its buttons does not move the window (TitleBar).
+        data-tab={id}
+        data-tauri-drag-region="false"
+      >
+        <div className="search-mode" role="group" aria-label="검색 방식">
+          <button
+            type="button"
+            className={aiMode ? undefined : "on"}
+            aria-pressed={!aiMode}
+            onClick={() => void selectMode("name")}
+            {...tip("searchName")}
+          >
+            이름
+          </button>
+          <button
+            type="button"
+            className={`${aiMode ? "on" : ""}${judgeOk ? "" : " not-ready"}`}
+            aria-pressed={aiMode}
+            onClick={() => void selectMode("ai")}
+            {...tip("searchAi", judgeOk ? undefined : `${TIPS.searchAi} · 판정할 AI가 아직 없어요. 누르면 쓰는 방법을 알려 줘요`)}
+          >
+            AI
+          </button>
+        </div>
+        <span className="search-icon">
+          <Icon.search />
+        </span>
+        <input
+          ref={searchBox}
+          aria-label={
+            aiMode
+              ? scopeHere
+                ? "이 폴더에서 AI 검색 (Enter)"
+                : "모든 드라이브에서 AI 검색 (Enter)"
+              : scopeHere
+                ? "이 폴더에서 이름으로 검색"
+                : "모든 드라이브에서 이름으로 검색"
+          }
+          aria-busy={(aiMode && jevBusy) || undefined}
+          placeholder={aiMode ? "AI 검색: RPG 게임, 작년에 받은 전세 계약서 (Enter)" : "이름으로 검색 (Ctrl+F)"}
+          value={aiMode ? aiQuery : query}
+          onChange={(e) => (aiMode ? setAiQuery : setQuery)(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              // AI: Esc stops a search out first (what was answered comes in), then empties the box.
+              if (!aiMode) setQuery("");
+              else if (jevBusy && !aiStopping) stopAi();
+              else setAiQuery("");
+            }
+            // AI: Enter asks; typing alone never does, nor a held Enter, nor the Enter that ends a
+            // Hangul syllable being composed.
+            else if (e.key === "Enter" && aiMode) {
+              e.preventDefault();
+              if (!e.repeat && !e.nativeEvent.isComposing) void runAi();
+            }
+          }}
+          spellCheck={false}
+          {...tip(aiMode ? "meaning" : "search")}
+        />
+        <label className={`scope${scopeHere ? " on" : ""}`} {...tip("searchHere")}>
+          <input type="checkbox" checked={scopeHere} onChange={(e) => setScopeHere(e.target.checked)} />
+          이 폴더만
+        </label>
+      </div>
+  );
+
   return (
     // data-tab: App's drop finds the tab a drop lands on (see dropTarget).
     <div ref={root} className={`explorer ${active ? "" : "hidden"}`} data-tab={id}>
+      {active && p.searchSlot && createPortal(search, p.searchSlot)}
       <div className="toolbar">
-        {/* First row, as in Explorer: where you are, and the search. */}
+        {/* First row, as in Explorer: where you are. */}
         <div className="toolbar-top">
           <button className="nav" aria-label="뒤로" title="뒤로 (Alt+←)" disabled={pos <= 0} onClick={() => go(-1)}>
             ←
@@ -3269,68 +3347,6 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
               </div>
             )}
           </form>
-          {/* v0.10: one box, two modes: [이름 | AI], each with its own text and results. */}
-          <div className={`search modes${aiMode ? " meaning" : ""}${aiMode && jevBusy ? " busy" : ""}`}>
-            <div className="search-mode" role="group" aria-label="검색 방식">
-              <button
-                type="button"
-                className={aiMode ? undefined : "on"}
-                aria-pressed={!aiMode}
-                onClick={() => void selectMode("name")}
-                {...tip("searchName")}
-              >
-                이름
-              </button>
-              <button
-                type="button"
-                className={`${aiMode ? "on" : ""}${judgeOk ? "" : " not-ready"}`}
-                aria-pressed={aiMode}
-                onClick={() => void selectMode("ai")}
-                {...tip("searchAi", judgeOk ? undefined : `${TIPS.searchAi} · 판정할 AI가 아직 없어요. 누르면 쓰는 방법을 알려 줘요`)}
-              >
-                AI
-              </button>
-            </div>
-            <span className="search-icon">
-              <Icon.search />
-            </span>
-            <input
-              ref={searchBox}
-              aria-label={
-                aiMode
-                  ? scopeHere
-                    ? "이 폴더에서 AI 검색 (Enter)"
-                    : "모든 드라이브에서 AI 검색 (Enter)"
-                  : scopeHere
-                    ? "이 폴더에서 이름으로 검색"
-                    : "모든 드라이브에서 이름으로 검색"
-              }
-              aria-busy={(aiMode && jevBusy) || undefined}
-              placeholder={aiMode ? "AI 검색: RPG 게임, 작년에 받은 전세 계약서 (Enter)" : "이름으로 검색 (Ctrl+F)"}
-              value={aiMode ? aiQuery : query}
-              onChange={(e) => (aiMode ? setAiQuery : setQuery)(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  // AI: Esc stops a search out first (what was answered comes in), then empties the box.
-                  if (!aiMode) setQuery("");
-                  else if (jevBusy && !aiStopping) stopAi();
-                  else setAiQuery("");
-                }
-                // AI: Enter asks; typing alone never does, nor a held Enter, nor the Enter that ends a
-                // Hangul syllable being composed.
-                else if (e.key === "Enter" && aiMode) {
-                  e.preventDefault();
-                  if (!e.repeat && !e.nativeEvent.isComposing) void runAi();
-                }
-              }}
-              spellCheck={false}
-              {...tip(aiMode ? "meaning" : "search")}
-            />
-            <label className={`scope${scopeHere ? " on" : ""}`} {...tip("searchHere")}>
-              <input type="checkbox" checked={scopeHere} onChange={(e) => setScopeHere(e.target.checked)} />
-              이 폴더만
-            </label>
-          </div>
         </div>
 
         {/* Second row, the command bar (Windows 11 Explorer's). In a narrow window the less used
@@ -3703,7 +3719,7 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
               onContextMenu={rowMenu}
               renaming={renaming}
               onRenameDone={finishRename}
-              barTotal={jevRes ? jevBar : shownRes ? (shownRes.items[0]?.size ?? 0) : total}
+              heatTotal={jevRes ? jevMost : shownRes ? (shownRes.items[0]?.size ?? 0) : total}
               sized={searching || !!fresh?.indexed}
               emptyText={emptyText}
               onMiddleClick={(e) => p.onOpenTab(e.path, false)}

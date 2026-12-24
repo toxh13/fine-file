@@ -4,7 +4,7 @@
 .modal.v04-dialog {
   width: 560px;
   max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 48px);
+  max-height: calc(100vh - var(--title-h) - 32px);
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -13,7 +13,7 @@
 
 .modal.v04-dialog.dups {
   width: 900px;
-  height: calc(100vh - 48px);
+  height: calc(100vh - var(--title-h) - 32px);
   max-height: 760px;
 }
 
@@ -70,7 +70,8 @@
 
 .modal-bg {
   position: fixed;
-  inset: 0;
+  /* From under the title bar: the window is still moved and closed there. */
+  inset: var(--title-h) 0 0;
   z-index: 30;
   background: rgba(0, 0, 0, 0.35);
   display: grid;
@@ -84,6 +85,13 @@
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   border: 1px solid var(--line);
+}
+
+/* A question taller than the room under the title bar scrolls; the dialogs with a head and a foot
+   scroll their body instead. */
+.modal:not(.v04-dialog) {
+  max-height: calc(100vh - var(--title-h) - 16px);
+  overflow-y: auto;
 }
 
 .modal h3 {
@@ -629,7 +637,7 @@
 .modal.dup-confirm {
   width: 480px;
   max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 32px);
+  max-height: calc(100vh - var(--title-h) - 32px);
   overflow-y: auto;
 }
 
@@ -674,7 +682,7 @@
 
 .modal.v04-dialog.hardlinks {
   width: 900px;
-  height: calc(100vh - 48px);
+  height: calc(100vh - var(--title-h) - 32px);
   max-height: 760px;
 }
 
@@ -1093,7 +1101,7 @@
 /* ---- installed programs ---- */
 .modal.v04-dialog.v07-programs {
   width: 1040px;
-  height: calc(100vh - 48px);
+  height: calc(100vh - var(--title-h) - 32px);
   max-height: 820px;
 }
 
@@ -1460,7 +1468,7 @@
 /* ---- help (F1) ---- */
 .modal.v04-dialog.v07-help {
   width: 920px;
-  height: calc(100vh - 48px);
+  height: calc(100vh - var(--title-h) - 32px);
   max-height: 800px;
 }
 

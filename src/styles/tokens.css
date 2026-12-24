@@ -28,7 +28,7 @@
   --ai-bg: #efe9fb;
   --ai-text: #5b3fb0;
 
-  /* Folder and file glyphs; the bar behind a size, and the ground that deepens with it. */
+  /* Folder and file glyphs; the bar of a share, and the ground a size's cell warms to. */
   --dir: #e8b339;
   --file: #8a939e;
   /* The extension written on a file glyph; the glyph is much the same grey in the dark. */
@@ -71,6 +71,12 @@
   --diff-shrink-hi: #5cb563;
   --diff-new: #d6e6f5;
   --diff-new-line: #0067c0;
+
+  /* The title bar's close button under the pointer, as Windows draws it, light and dark. */
+  --caption-close: #c42b1c;
+  --on-caption-close: #ffffff;
+
+  --title-h: 48px;
 
   /* Panels, and the buttons and boxes in them. */
   --radius: 8px;

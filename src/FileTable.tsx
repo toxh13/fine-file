@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { JEV_SHOW, riskConfidence, type Entry, type JudgeEngine, type Risk } from "./api";
 import { formatDate, formatSize, shown, typeLabel } from "./format";
+import { heat } from "./heat";
 import { watchPress } from "./shell";
 import { focusTakenByConflict } from "./Transfers";
 
@@ -58,8 +59,8 @@ interface Props {
   onContextMenu: (e: React.MouseEvent, index: number) => void;
   renaming: string | null;
   onRenameDone: (entry: Entry, name: string | null) => void;
-  /** Size that 100% of the size bar stands for (current folder total). */
-  barTotal: number;
+  /** The size drawn warmest (`heat`): the current folder's total. */
+  heatTotal: number;
   sized: boolean;
   emptyText: string;
   /** Middle click on a folder (open it in a new tab). */
@@ -277,7 +278,7 @@ function riskHeadTitle(engine: JudgeEngine, remote: string | null): string {
         '· 보기 ▾ → "위험도 (AI 판정)"로 켜고 꺼요. 이 열로는 정렬하지 않아요';
 }
 
-function Cell({ col, e, barTotal, sized, renaming, onRenameDone, change, risk, riskEngine, score, alias }: { col: Column; e: Entry } & Props) {
+function Cell({ col, e, heatTotal, sized, renaming, onRenameDone, change, risk, riskEngine, score, alias }: { col: Column; e: Entry } & Props) {
   switch (col.key) {
     case "name": {
       // Only a name that says more than the folder's own.
@@ -299,10 +300,8 @@ function Cell({ col, e, barTotal, sized, renaming, onRenameDone, change, risk, r
     }
     case "size": {
       const known = sized || !e.is_dir;
-      const pct = barTotal > 0 && known ? Math.min(100, (e.size / barTotal) * 100) : 0;
       return (
-        <div className="td size right">
-          <span className="bar" style={{ width: `${pct}%` }} />
+        <div className="td size right" style={{ "--h": known ? heat(e.size, heatTotal) : 0 } as React.CSSProperties}>
           <span className="num">{known ? formatSize(e.size) : "—"}</span>
         </div>
       );

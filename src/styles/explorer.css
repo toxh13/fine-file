@@ -1,7 +1,7 @@
 /* The view of a folder: toolbar, list, tree, icon grid. GridView, FileTable and TreeView place their
    items by the heights set here (a row 28px, a tile 128px): change them there too. */
 
-/* ---- toolbar: the address and the search, and under them the command bar ---- */
+/* ---- toolbar: the address, and under it the command bar; the search is in the title bar ---- */
 .toolbar {
   flex: none;
   display: flex;
@@ -30,23 +30,15 @@
   background: var(--hover);
 }
 
-/* The address takes what the search leaves, and stays usable in the narrowest window (800 px). */
 .address {
   flex: 1 1 0;
-  min-width: 150px;
+  min-width: 0;
   height: 30px;
   border: 1px solid var(--line);
   border-radius: var(--radius-s);
   background: var(--bg);
   display: flex;
   align-items: center;
-}
-
-/* At the least window width the address gives way, so "이 폴더만" stays inside the window. */
-@media (max-width: 860px) {
-  .address {
-    min-width: 110px;
-  }
 }
 
 .address input {
@@ -96,19 +88,16 @@
   color: var(--muted);
 }
 
-/* About 340 px, narrower only when the address would get too small. */
 .search {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 0 1 340px;
-  min-width: 190px;
-  max-width: 360px;
-  height: 30px;
+  min-width: 0;
+  height: 32px;
   border: 1px solid var(--line);
   border-radius: var(--radius-s);
-  background: var(--bg);
-  padding: 0 3px 0 8px;
+  background: var(--panel);
+  padding: 0 4px 0 8px;
 }
 
 .search:focus-within,
@@ -289,9 +278,6 @@
 }
 
 .search.modes {
-  flex-basis: 440px;
-  min-width: 270px;
-  max-width: 460px;
   padding-left: 4px;
 }
 
@@ -579,24 +565,16 @@
 }
 
 .td.size {
-  position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  height: 18px;
-}
-
-.bar {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  background: var(--bar);
+  height: 20px;
   border-radius: 3px;
+  /* The bigger the share, the warmer: --h is `heat` (heat.ts), 0 to 1, set on each cell. */
+  background: color-mix(in srgb, var(--heat) calc(var(--h, 0) * 100%), transparent);
 }
 
 .num {
-  position: relative;
   font-variant-numeric: tabular-nums;
   padding-right: 4px;
 }

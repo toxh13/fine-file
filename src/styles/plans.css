@@ -3,7 +3,7 @@
 /* ---- windows ---- */
 .modal.v04-dialog.plan-view {
   width: 1080px;
-  height: calc(100vh - 48px);
+  height: calc(100vh - var(--title-h) - 32px);
   max-height: 840px;
 }
 

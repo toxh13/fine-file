@@ -104,6 +104,7 @@ test("text keeps 4.5:1 on what it is drawn on, light and dark", () => {
     ["accent-text", ["bg", "panel", "hover", "sel"]],
     ["on-accent", ["accent"]],
     ["on-danger", ["danger"]],
+    ["on-caption-close", ["caption-close"]],
     // The extension written on a file glyph.
     ["on-file", ["file"]],
     ["danger", ["bg", "panel", "hover", "sel", "err-bg"]],
@@ -130,7 +131,7 @@ test("every variable used is defined", () => {
   const all = sheets();
   const defined = new Set(all.flatMap(({ css }) => [...css.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1])));
   // Set by the components on an element; the css gives the value until then.
-  const runtime = new Set(["--preview-w", "--transfers-h"]);
+  const runtime = new Set(["--preview-w", "--transfers-h", "--h", "--dot"]);
   for (const { name, css } of all)
     for (const [, v, next] of css.matchAll(/var\(\s*(--[\w-]+)\s*([,)])/g))
       assert.ok(defined.has(v) || (runtime.has(v) && next === ","), `${name} uses ${v}`);
@@ -242,6 +243,7 @@ const DROPPED: Record<string, string> = {
   "preview-title": "the details pane's title became its tabs (.pane-tab)",
   "ai-panel": "the AI panel is in the side pane now (.helper), not a dialog",
   section: "the sidebar's sections became .side-sec, which fold",
+  bar: "a size's share is the warmth of its cell now (.td.size, heat.ts), not a bar behind it",
   "dup-confirm-opt": "the link prompt's boxes are .dup-confirm-app and .dup-with-app",
 };
 

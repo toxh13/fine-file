@@ -31,12 +31,14 @@ import {
   type PaneTab,
   type View,
 } from "./Explorer";
-import { FirstRunGuide, HELP_TIPS, Help, firstRunDone } from "./Help";
+import { DriveCards, LIVE_LABEL } from "./DriveCards";
+import { FirstRunGuide, Help, firstRunDone } from "./Help";
 import { dragOverWindow, keysNow, pagePoint, takeOwnDrop, trackModifiers } from "./shell";
 import { FavoritesSection, SidebarSection, pinDropAt, sideNavKeys, usePlaces } from "./Sidebar";
+import { TitleBar } from "./TitleBar";
 import { Transfers } from "./Transfers";
 import { UpdateBanner, UpdateSettingsDialog, useUpdateOffered } from "./Updater";
-import { driveKey, folderTitle, formatSize, isSameOrInside, normalizePath, parentOf, pathKey, shown, timeAgo } from "./format";
+import { driveKey, folderTitle, isSameOrInside, normalizePath, parentOf, pathKey, shown } from "./format";
 
 /** v0.2 had one view for the window: the first tab gets it when no tabs were saved. */
 const VIEW_KEY = "fine-file.view";
@@ -103,22 +105,8 @@ function store(key: string, value: string) {
   }
 }
 
-const LIVE_LABEL: Record<LiveStatus["state"], string> = {
-  watching: "실시간 반영 중",
-  // Missed changes are synced again by themselves (or, after a removed hard link, need a full scan).
-  stale: "놓친 변경 있음",
-  syncing: "동기화 중",
-  off: "실시간 반영 꺼짐",
-  error: "실시간 반영 오류",
-};
-
-/** The sidebar's "<how> · <when>" under a drive, by the index's method ("sync": a quick sync of an MFT scan). */
-const METHOD_SHORT: Record<string, string> = { mft: "MFT 스캔", sync: "동기화", walk: "일반 스캔" };
 /** A scan's toast, by the method it ended up with. */
 const METHOD_DONE: Record<string, string> = { mft: "MFT 고속 스캔", walk: "일반 탐색" };
-
-/** Why a sync runs, beside "동기화 중" (a sync the user asked for needs no word). */
-const SYNC_REASON: Record<string, string> = { startup: "켤 때 자동으로", stale: "놓친 변경을 자동으로" };
 
 /**
  * watch.rs's stale reason after a file with several hard links was removed: a sync keeps the
@@ -126,8 +114,6 @@ const SYNC_REASON: Record<string, string> = { startup: "켤 때 자동으로", s
  * sync runs by itself for it).
  */
 const HARD_LINKS = /하드 링크/;
-/** The sidebar's word for a drive in that state, instead of "놓친 변경 있음". */
-const NEEDS_FULL_LABEL = "전체 스캔 필요";
 
 /** A disk of this computer, which live updates watch and syncs may run for by themselves. */
 const localDisk = (d: DriveInfo | undefined) => d?.kind === "fixed" || d?.kind === "removable";
@@ -248,7 +234,7 @@ export default function App() {
     needsFullRef.current = reason === null ? without(now, letter) : { ...now, [letter]: reason };
     setNeedsFull(needsFullRef.current);
   }, []);
-  // The sidebar's "▾" under a drive: other ways to scan it.
+  // The "▾" of a drive's card: other ways to scan it.
   const [driveMenu, setDriveMenu] = useState<{ letter: string; x: number; y: number } | null>(null);
   const driveMenuBox = useRef<HTMLDivElement>(null);
   // The help (F1, "?"), and the guide shown once on the first start.
@@ -267,6 +253,8 @@ export default function App() {
   const handles = useRef(new Map<number, ExplorerHandle>());
   const tabBar = useRef<HTMLDivElement>(null);
   const [pane, setPane] = useState(savedPane);
+  // The title bar's middle, where the tab shown draws its search box.
+  const [searchSlot, setSearchSlot] = useState<HTMLElement | null>(null);
 
   const toast = useCallback((text: string, kind: Toast["kind"] = "info") => {
     const id = Date.now() + Math.random();
@@ -286,7 +274,7 @@ export default function App() {
   }, []);
 
   const refreshDrives = useCallback(() => api.drives().then(setDrives), []);
-  // A backend without live updates has no live_status: the sidebar then shows nothing for it.
+  // A backend without live updates has no live_status: the drive cards then show nothing for it.
   // Resolves to the statuses by drive ("C:"), or undefined when they could not be read.
   // live_status can wait up to 3 s for watchers still starting, while live updates ask every
   // half second, so one call runs at a time: asked meanwhile, one more call follows it, and
@@ -432,7 +420,7 @@ export default function App() {
   }, [pane]);
 
   // Watchers start and stop on their own (a drive is plugged in, a watch fails quietly), so the
-  // sidebar asks again now and then; it is a small in-memory answer.
+  // app asks again now and then; it is a small in-memory answer.
   useEffect(() => {
     const t = setInterval(refreshLive, 30000);
     return () => clearInterval(t);
@@ -734,7 +722,7 @@ export default function App() {
 
   // Files dropped on the window (from Explorer, another program, or dragged out of a tab here)
   // go into the folder under the pointer, as a job of the transfer panel like a paste: a folder
-  // row, tile or tree row (data-path), a place or drive in the sidebar (data-path), a tab's header
+  // row, tile or tree row (data-path), a place in the sidebar or a drive's card (data-path), a tab's header
   // (data-tab-drop: what that tab takes), or else the folder the tab shows. Folders dropped in
   // 즐겨찾기 between its rows (or on its header, or below the rows) are pinned there instead
   // (pinDropAt); on a row's middle they still go into that folder. Dragged out of a tab
@@ -768,7 +756,9 @@ export default function App() {
     const into = tab ? handles.current.get(Number(tab.getAttribute("data-tab")))?.dropTarget() : null;
     if (!tab || !into) return null;
     if ("refuse" in into) return into;
-    return { dest: into.path, mark: tab.querySelector(".pane") ?? tab };
+    // The search box is the tab's too, though it is drawn in the title bar: the list is marked.
+    const pane = document.querySelector(`.explorer[data-tab="${tab.getAttribute("data-tab")}"] .pane`);
+    return { dest: into.path, mark: pane ?? tab };
   }, []);
 
   /**
@@ -826,44 +816,47 @@ export default function App() {
     };
     let unlisten: (() => void) | null = null;
     let gone = false;
-    getCurrentWebview()
-      .onDragDropEvent((ev) => {
-        const e = ev.payload;
-        if (e.type === "enter" || e.type === "over") dragging(true);
-        if (e.type === "leave") {
-          dragging(false);
-          return mark(null);
-        }
-        const at = pagePoint(e.position);
-        // Hit-tested while the drag layout is still in place: leaving it first shrinks the
-        // sidebar's drop pad, the drive cards move up and the point would land on another target.
-        const target = dropAt(at.x, at.y);
-        if (e.type === "drop") dragging(false);
-        if (e.type !== "drop") {
-          if (!target || !("mark" in target)) return mark(null);
-          return mark(target.mark, "pin" in target ? target.cls : DROP_MARK);
-        }
-        mark(null);
-        // A drag of this window: its items as this app named them, not as the drop reports them
-        // (resolved through junctions and SUBST drives, see shell.ts). Its keys are read at once,
-        // while those of the drop are still held.
-        const mine = takeOwnDrop(e.paths);
-        const held = mine && keysNow(mine.keys);
-        if (!target) return;
-        // A drag of this window let go where it started (search results): no need to say so.
-        if ("refuse" in target) {
-          if (!mine) toast(target.refuse);
-          return;
-        }
-        // Pinned, not copied: only folders are kept (a file dropped there is said so).
-        if ("pin" in target) {
-          placesRef.current.pin(mine?.paths ?? e.paths, target.pin, true);
-          return;
-        }
-        dropFiles(mine?.paths ?? e.paths, target.dest, held);
-      })
+    // Asked for in a promise: outside Tauri (a plain browser preview) it throws at once.
+    Promise.resolve()
+      .then(getCurrentWebview)
+      .then((view) =>
+        view.onDragDropEvent((ev) => {
+          const e = ev.payload;
+          if (e.type === "enter" || e.type === "over") dragging(true);
+          if (e.type === "leave") {
+            dragging(false);
+            return mark(null);
+          }
+          const at = pagePoint(e.position);
+          // Hit-tested while the drag layout is still in place: leaving it first shrinks the
+          // sidebar's drop pad, what is under it moves up and the point would land on another target.
+          const target = dropAt(at.x, at.y);
+          if (e.type === "drop") dragging(false);
+          if (e.type !== "drop") {
+            if (!target || !("mark" in target)) return mark(null);
+            return mark(target.mark, "pin" in target ? target.cls : DROP_MARK);
+          }
+          mark(null);
+          // A drag of this window: its items as this app named them, not as the drop reports them
+          // (resolved through junctions and SUBST drives, see shell.ts). Its keys are read at once,
+          // while those of the drop are still held.
+          const mine = takeOwnDrop(e.paths);
+          const held = mine && keysNow(mine.keys);
+          if (!target) return;
+          // A drag of this window let go where it started (search results): no need to say so.
+          if ("refuse" in target) {
+            if (!mine) toast(target.refuse);
+            return;
+          }
+          // Pinned, not copied: only folders are kept (a file dropped there is said so).
+          if ("pin" in target) {
+            placesRef.current.pin(mine?.paths ?? e.paths, target.pin, true);
+            return;
+          }
+          dropFiles(mine?.paths ?? e.paths, target.dest, held);
+        }),
+      )
       .then((u) => (gone ? u() : (unlisten = u)))
-      // Outside Tauri (a plain browser preview) there is nothing to listen to.
       .catch(() => {});
     return () => {
       gone = true;
@@ -945,7 +938,7 @@ export default function App() {
   /**
    * "동기화": a quick sync of a scanned drive, with normal rights (never a UAC prompt). It walks the
    * folders again and keeps what the last scan found in those this account cannot open. How it goes
-   * shows in the sidebar ("sync-progress"); how it ended, here.
+   * shows on the drive's card ("sync-progress"); how it ended, here.
    */
   const sync = useCallback(
     async (letter: string) => {
@@ -975,7 +968,7 @@ export default function App() {
   );
 
   // Every sync, the ones that run by themselves too (once per drive after startup, and a while after
-  // live updates missed changes): the sidebar shows it while it runs. Once it is done the drive's
+  // live updates missed changes): the drive's card shows it while it runs. Once it is done the drive's
   // details are read again and its banner goes (the new watcher decides); its index-changed event
   // has the tabs list again. One that failed by itself says why, unless a scan replaced it.
   useEffect(() => {
@@ -1057,6 +1050,10 @@ export default function App() {
   // focused button would click it too (open a folder, then jump back to the drive root).
   useEffect(() => {
     const onClick = (ev: MouseEvent) => {
+      // The title bar (not the search in it) takes the focus from nothing, as the system's frame
+      // does not: a dialog keeps the button it has it on.
+      const t = ev.target;
+      if (t instanceof Element && t.closest(".titlebar") && !t.closest(".search")) return;
       const a = document.activeElement;
       if (ev.detail > 0 && a instanceof HTMLButtonElement) a.blur();
     };
@@ -1191,135 +1188,69 @@ export default function App() {
 
   return (
     <div className="app">
-      {/* The navigation pane: 즐겨찾기, drives, tools. ↑ ↓ move through its rows (sideNavKeys). */}
-      <nav className="sidebar" aria-label="탐색 창" onKeyDown={sideNavKeys}>
-        <div className="brand">
-          fine-file <span className="ver">v{version}</span>
-        </div>
-        <FavoritesSection
-          places={places}
-          path={path}
-          onGo={go}
-          onOpenTab={openTab}
-          toast={toast}
-          onHelp={openHelp}
-        />
-        <SidebarSection id="drives" title="드라이브" places={places}>
-          {drives.map((d) => {
-            const used = d.total - d.free;
-            const pct = d.total ? (used / d.total) * 100 : 0;
-            // A drop reported by "index-stale" shows as "stale" while its banner is open, unless the
-            // watcher reports something more telling: an error, or that it is off. "off" without a
-            // detail only means live_status had no watcher for it yet (one that failed to start
-            // reports before it is registered). A sync running shows over all of them. A removed hard
-            // link (needsFull) stays until a full scan, whatever a newer watcher says, but an error
-            // or an "off" with a reason is told first.
-            const st = liveOf(d.letter);
-            const banner = stale[d.letter];
-            const full = needsFull[d.letter];
-            const syncing = isSyncing(d.letter);
-            const sp = syncs[d.letter];
-            const bannerWins = !st || st.state === "watching" || (st.state === "off" && st.detail === null);
-            const fullWins = full !== undefined && (bannerWins || st?.state === "stale");
-            const ls: LiveStatus | undefined = !d.indexed
-              ? undefined
-              : syncing
-                ? { drive: d.letter, state: "syncing", detail: sp?.detail ?? (st?.state === "syncing" ? st.detail : null) }
-                : fullWins
-                  ? { drive: d.letter, state: "stale", detail: full }
-                  : banner !== undefined && bannerWins
-                    ? { drive: d.letter, state: "stale", detail: banner }
-                    : st;
-            const why = sp ? SYNC_REASON[sp.reason] : undefined;
-            const scanThis = scanning === d.letter;
-            return (
-              <div key={d.letter} className={`drive ${drive?.letter === d.letter ? "active" : ""}`}>
-                <button
-                  className="drive-main"
-                  data-side-nav=""
-                  data-path={`${d.letter}\\`}
-                  onClick={() => go(`${d.letter}\\`)}
-                  onMouseDown={middle(`${d.letter}\\`)}
-                  {...tip("drive")}
-                >
-                  <div className="drive-name">
-                    {d.label ? shown(d.label) : d.kind === "unresponsive" ? "응답 없음" : "로컬 디스크"} ({d.letter})
-                  </div>
-                  <div className="usage">
-                    <span className={pct > 90 ? "full" : ""} style={{ width: `${pct}%` }} />
-                  </div>
-                  <div className="drive-meta">
-                    {d.kind === "unresponsive"
-                      ? "드라이브가 아직 응답하지 않아요"
-                      : `${formatSize(d.free)} 남음 / ${formatSize(d.total)}`}
-                  </div>
-                  <div className="drive-meta">
-                    {d.indexed
-                      ? `${METHOD_SHORT[d.method ?? ""] ?? "일반 스캔"} · ${timeAgo(d.scanned_at ?? 0)}`
-                      : "아직 스캔 안 함"}
-                  </div>
-                  {ls && (
-                    <div className={`drive-meta live ${ls.state}`} title={ls.detail ?? undefined}>
-                      {fullWins && !syncing ? NEEDS_FULL_LABEL : (LIVE_LABEL[ls.state] ?? ls.state)}
-                      {ls.state === "syncing" && why ? ` · ${why}` : ""}
-                    </div>
-                  )}
-                </button>
-                {/* Scanned: "동기화" (normal rights, no UAC prompt). Not yet: "스캔" (the MFT, one UAC
-                    prompt). "▾": a full rescan with administrator rights, or a plain walk. */}
-                <div className="drive-actions">
-                  {d.indexed ? (
-                    <button
-                      className="scan"
-                      disabled={scanThis || syncing}
-                      onClick={() => sync(d.letter)}
-                      {...tip(
-                        "sync",
-                        full !== undefined
-                          ? `${HELP_TIPS.sync}. 이 드라이브는 하드 링크가 여러 개인 파일이 지워져서 크기가 어긋났을 수 있는데, 그건 동기화로 바로잡히지 않아요: ▾ → "전체 다시 스캔"을 해 주세요`
-                          : undefined,
-                      )}
-                    >
-                      {syncing ? "동기화 중…" : scanThis ? "스캔 중…" : "동기화"}
-                    </button>
-                  ) : (
-                    <button className="scan" disabled={scanning !== null} onClick={() => scan(d.letter)} {...tip("scan")}>
-                      {scanThis ? "스캔 중…" : "스캔"}
-                    </button>
-                  )}
-                  <button
-                    className={`scan more ${driveMenu?.letter === d.letter ? "on" : ""}`}
-                    aria-haspopup="menu"
-                    aria-expanded={driveMenu?.letter === d.letter}
-                    aria-label={`${d.letter} 다른 스캔 방식`}
-                    onClick={(ev) => openDriveMenu(ev, d.letter)}
-                    {...tip("scanMore")}
-                  >
-                    ▾
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </SidebarSection>
-        <SidebarSection id="tools" title="도구" places={places}>
-          <button
-            className="place"
-            data-side-nav=""
-            onClick={() => handles.current.get(activeId)?.openPrograms()}
-            {...tip("programs")}
+      <TitleBar version={version} slotRef={setSearchSlot} />
+      {/* v0.8: a new version, offered (never installed without the user's say). */}
+      <UpdateBanner />
+      <div
+        ref={tabBar}
+        className="tabs"
+        role="tablist"
+        // A mouse wheel moves along the tabs when there are more than fit.
+        onWheel={(ev) => {
+          if (ev.deltaX === 0) ev.currentTarget.scrollLeft += ev.deltaY;
+        }}
+      >
+        {tabs.map((t) => (
+          <div
+            key={t.id}
+            role="tab"
+            aria-selected={t.id === activeId}
+            className={`tab ${t.id === activeId ? "on" : ""}`}
+            title={shown(t.path)}
+            // Files dropped here go where this tab takes them (see the drop above).
+            data-tab-drop={t.id}
+            onMouseDown={(ev) => {
+              // Middle click closes, as in a browser (and is not the browser's autoscroll).
+              if (ev.button === 1) {
+                ev.preventDefault();
+                closeTab(t.id);
+              } else if (ev.button === 0) setActiveId(t.id);
+            }}
           >
-            프로그램 정리
-          </button>
-          <button className="place" data-side-nav="" onClick={() => setUpdateOpen(true)} {...tip("update")}>
-            업데이트{updateOffered ? " · 새 버전" : ""}
-          </button>
-          <button className="place" data-side-nav="" onClick={() => openHelp()} {...tip("help")}>
-            도움말 (F1)
-          </button>
-        </SidebarSection>
-      </nav>
+            <span className="tab-label">{shown(folderTitle(t.path))}</span>
+            {tabs.length > 1 && (
+              <button
+                className="tab-close"
+                title="탭 닫기 (Ctrl+W)"
+                onMouseDown={(ev) => ev.stopPropagation()}
+                onClick={() => closeTab(t.id)}
+              >
+                ✕
+              </button>
+            )}
+          </div>
+        ))}
+        <button className="tab-new" title="새 탭 (Ctrl+T)" onClick={() => activeTab && openTab(activeTab.path, true)}>
+          +
+        </button>
+      </div>
 
+      <DriveCards
+        drives={drives}
+        current={drive?.letter}
+        scanning={scanning}
+        stale={stale}
+        needsFull={needsFull}
+        syncs={syncs}
+        liveOf={liveOf}
+        isSyncing={isSyncing}
+        onGo={go}
+        middle={middle}
+        onScan={scan}
+        onSync={sync}
+        menuAt={driveMenu?.letter}
+        onMenu={openDriveMenu}
+      />
       {/* Other ways to scan the drive than its button's. */}
       {driveMenu && menuDrive && (
         <div ref={driveMenuBox} className="menu drive-menu" role="menu" style={{ left: driveMenu.x, top: driveMenu.y }}>
@@ -1362,94 +1293,79 @@ export default function App() {
         </div>
       )}
 
-      <main className="main">
-        {/* v0.8: a new version, offered (never installed without the user's say). */}
-        <UpdateBanner />
-        <div
-          ref={tabBar}
-          className="tabs"
-          role="tablist"
-          // A mouse wheel moves along the tabs when there are more than fit.
-          onWheel={(ev) => {
-            if (ev.deltaX === 0) ev.currentTarget.scrollLeft += ev.deltaY;
-          }}
-        >
-          {tabs.map((t) => (
-            <div
-              key={t.id}
-              role="tab"
-              aria-selected={t.id === activeId}
-              className={`tab ${t.id === activeId ? "on" : ""}`}
-              title={shown(t.path)}
-              // Files dropped here go where this tab takes them (see the drop above).
-              data-tab-drop={t.id}
-              onMouseDown={(ev) => {
-                // Middle click closes, as in a browser (and is not the browser's autoscroll).
-                if (ev.button === 1) {
-                  ev.preventDefault();
-                  closeTab(t.id);
-                } else if (ev.button === 0) setActiveId(t.id);
-              }}
+      <div className="body">
+        {/* The navigation pane: 즐겨찾기, tools. ↑ ↓ move through its rows (sideNavKeys). */}
+        <nav className="sidebar" aria-label="탐색 창" onKeyDown={sideNavKeys}>
+          <FavoritesSection
+            places={places}
+            path={path}
+            onGo={go}
+            onOpenTab={openTab}
+            toast={toast}
+            onHelp={openHelp}
+          />
+          <SidebarSection id="tools" title="도구" places={places}>
+            <button
+              className="place"
+              data-side-nav=""
+              onClick={() => handles.current.get(activeId)?.openPrograms()}
+              {...tip("programs")}
             >
-              <span className="tab-label">{shown(folderTitle(t.path))}</span>
-              {tabs.length > 1 && (
-                <button
-                  className="tab-close"
-                  title="탭 닫기 (Ctrl+W)"
-                  onMouseDown={(ev) => ev.stopPropagation()}
-                  onClick={() => closeTab(t.id)}
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-          ))}
-          <button className="tab-new" title="새 탭 (Ctrl+T)" onClick={() => activeTab && openTab(activeTab.path, true)}>
-            +
-          </button>
-        </div>
+              프로그램 정리
+            </button>
+            <button className="place" data-side-nav="" onClick={() => setUpdateOpen(true)} {...tip("update")}>
+              업데이트{updateOffered ? " · 새 버전" : ""}
+            </button>
+            <button className="place" data-side-nav="" onClick={() => openHelp()} {...tip("help")}>
+              도움말 (F1)
+            </button>
+          </SidebarSection>
+        </nav>
 
-        <div className="explorers">
-          {tabs.map((t) => (
-            <Explorer
-              key={t.id}
-              ref={(h) => {
-                if (h) handles.current.set(t.id, h);
-                return () => {
-                  handles.current.delete(t.id);
-                };
-              }}
-              id={t.id}
-              active={t.id === activeId}
-              initialPath={t.path}
-              initialView={t.view}
-              drives={drives}
-              elevated={elevated}
-              scanning={scanning}
-              onScan={scan}
-              refreshDrives={refreshDrives}
-              banners={t.id === activeId ? banners : null}
-              pane={pane}
-              onTogglePane={togglePane}
-              onShowPane={showPane}
-              onPaneWidth={setPaneWidth}
-              toast={toast}
-              onState={onTabState}
-              onOpenTab={openTab}
-              onPaste={paste}
-              onRelocateStarted={relocateStarted}
-              onChanged={notifyOthers}
-              ai={aiState}
-              onAiChanged={refreshAi}
-              planDrafts={planDrafts}
-              onPlansChanged={refreshPlans}
-              onHelp={openHelp}
-              pinned={places.isPinned}
-              onPin={setPinned}
-            />
-          ))}
-        </div>
-      </main>
+        <main className="main">
+          <div className="explorers">
+            {tabs.map((t) => (
+              <Explorer
+                key={t.id}
+                ref={(h) => {
+                  if (h) handles.current.set(t.id, h);
+                  return () => {
+                    handles.current.delete(t.id);
+                  };
+                }}
+                id={t.id}
+                active={t.id === activeId}
+                initialPath={t.path}
+                initialView={t.view}
+                drives={drives}
+                elevated={elevated}
+                scanning={scanning}
+                onScan={scan}
+                refreshDrives={refreshDrives}
+                searchSlot={searchSlot}
+                banners={t.id === activeId ? banners : null}
+                pane={pane}
+                onTogglePane={togglePane}
+                onShowPane={showPane}
+                onPaneWidth={setPaneWidth}
+                toast={toast}
+                onState={onTabState}
+                onOpenTab={openTab}
+                onPaste={paste}
+                onRelocateStarted={relocateStarted}
+                onChanged={notifyOthers}
+                ai={aiState}
+                onAiChanged={refreshAi}
+                planDrafts={planDrafts}
+                onPlansChanged={refreshPlans}
+                onHelp={openHelp}
+                pinned={places.isPinned}
+                onPin={setPinned}
+              />
+            ))}
+          </div>
+        </main>
+      </div>
 
       {/* One panel for every tab's copies and moves; it asks about name conflicts too. */}
       <Transfers onToast={toast} />
