@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import "./styles/index.css";
 import { isLetter } from "./Explorer";
 
 // F5, Ctrl+F5, Ctrl+R and Ctrl+Shift+R would load the whole page again: the tabs' history, the

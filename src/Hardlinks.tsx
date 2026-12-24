@@ -3,10 +3,6 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { links, opEvents, ops, UNLINK_MAX, UNLINK_SPARE, type DriveInfo, type HardlinkGroup, type HardlinkScan, type JobInfo, type LinkRecord } from "./api";
 import { Dialog } from "./Duplicates";
 import { driveKey, formatDate, formatSize, pathKey, shown, typedPath } from "./format";
-import "./components.css";
-import "./v04.css";
-import "./v07.css";
-import "./v0103.css";
 
 // ---- v0.10.3: hard links found and undone ("정리 ▾ → 하드 링크 찾기·풀기…") ---------------
 //

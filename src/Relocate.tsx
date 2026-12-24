@@ -3,7 +3,6 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { opEvents, v04, type DriveInfo, type Entry, type JobInfo, type Relocation } from "./api";
 import { Dialog } from "./Duplicates";
 import { driveKey, formatDate, formatSize, shown, typedPath } from "./format";
-import "./v04.css";
 
 const FOLDER_NAME = "fine-file 옮긴 폴더";
 

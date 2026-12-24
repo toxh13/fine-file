@@ -5,7 +5,6 @@ import { Icon, MenuButton, MenuRow } from "./CommandBar";
 import { tip } from "./Explorer";
 import { folderTitle, normalizePath, pathKey, shown } from "./format";
 import { watchPress } from "./shell";
-import "./sidebar.css";
 
 // ---- v0.8.1: the sidebar's sections and its 즐겨찾기, as Explorer's navigation pane has them ----
 // Known folders (바탕 화면, 다운로드, 문서…) and OneDrive come from Windows (places.known); the

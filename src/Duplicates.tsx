@@ -18,9 +18,6 @@ import {
   type JobInfo,
 } from "./api";
 import { driveKey, formatDate, formatSize, shown, typedPath } from "./format";
-import "./components.css";
-import "./v04.css";
-import "./v0103.css";
 
 // ---- dialog frame (shared by the v0.4 dialogs) ------------------------------------
 

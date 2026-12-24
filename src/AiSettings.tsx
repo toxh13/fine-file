@@ -13,9 +13,6 @@ import {
 } from "./api";
 import { Dialog } from "./Duplicates";
 import { shown } from "./format";
-import "./components.css";
-import "./v04.css";
-import "./v06.css";
 
 type Notice = { text: string; error?: boolean };
 

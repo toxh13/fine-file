@@ -72,7 +72,6 @@ import {
   type NameOrder,
   type SortBy,
 } from "./format";
-import "./v09.css";
 
 export type View = "list" | "tree" | "grid" | "map";
 export const VIEWS: View[] = ["list", "tree", "grid", "map"];

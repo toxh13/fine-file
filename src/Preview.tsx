@@ -5,7 +5,6 @@ import { ops, v04, type DriveInfo, type Entry, type PreviewInfo } from "./api";
 import { Icon } from "./CommandBar";
 import { folderTitle, formatDate, formatSize, parentOf, pathKey, shown, typeLabel } from "./format";
 import { Glyph } from "./GridView";
-import "./components.css";
 
 // ---- the details pane (상세 정보): what an item is, where it is, and a preview of it. It is a tab of
 // the side pane, whose head (the tabs, the close button) is Explorer's. ----

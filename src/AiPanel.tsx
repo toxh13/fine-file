@@ -18,9 +18,6 @@ import {
 import { tip } from "./Explorer";
 import { formatSize, normalizePath, pathKey, shown } from "./format";
 import { Markdown } from "./markdown";
-import "./components.css";
-import "./v04.css";
-import "./v06.css";
 
 // ---- 정리 도우미: a tab of the side pane (beside 상세 정보) that follows where you are ----
 

@@ -1,0 +1,163 @@
+/* Every colour, radius and motion. Text keeps at least 4.5:1 on what it is drawn on, light and dark
+   (tests/styles.test.ts checks the pairs). */
+:root {
+  /* The window's ground, the panels on it, and what is written on them. */
+  --bg: #f3f3f3;
+  --panel: #fbfbfb;
+  --sidebar: #f3f3f3;
+  --text: #1b1b1b;
+  --muted: #5f5f5f;
+  --line: #e5e5e5;
+  /* Around what floats over a panel without a shadow: menus, the size map's tip. */
+  --line-strong: #c6c6c6;
+  --hover: #e9e9e9;
+  --sel: #d6e6f5;
+  --sel-line: #7fb0dc;
+  --accent: #0067c0;
+  --on-accent: #ffffff;
+  /* The accent as text on --sel, where the accent itself is short of 4.5:1. */
+  --accent-text: #005299;
+  --danger: #b3261e;
+  --on-danger: #ffffff;
+  --warn-bg: #fff4ce;
+  --warn-text: #6b4a00;
+  --err-bg: #fde7e9;
+  --ok: #0f7b0f;
+  --safe-bg: #e3f4e8;
+  --safe-text: #17663a;
+  --ai-bg: #efe9fb;
+  --ai-text: #5b3fb0;
+
+  /* Folder and file glyphs; the bar behind a size, and the ground that deepens with it. */
+  --dir: #e8b339;
+  --file: #8a939e;
+  --bar: #c7dff3;
+  --heat: #ffbd7a;
+
+  /* The list's "변화" column: grown, shrunk, new. */
+  --grow-text: #a8200d;
+  --shrink-text: #17663a;
+  --new-text: #1f4fa3;
+
+  /* A colour per drive, in the order they are listed. */
+  --drive-1: #0067c0;
+  --drive-2: #0f7b4f;
+  --drive-3: #8250c4;
+  --drive-4: #b85c00;
+  --drive-5: #b83271;
+
+  /* Category colours of the size map. Its labels sit on them in --text. */
+  --cat-system: #8fa3bf;
+  --cat-program: #6f9fe6;
+  --cat-dev: #a98ee0;
+  --cat-game: #ec8aa6;
+  --cat-cache: #f2a46b;
+  --cat-media: #4fbfa8;
+  --cat-document: #e8c547;
+  --cat-archive: #c39a72;
+  --cat-personal: #84c46e;
+  --cat-other: #bdbdbd;
+  --map-rest: #e0e0e0;
+  --map-rest-line: #cacaca;
+
+  /* Change since the scan before (the map's "변화" switch). Grown and shrunk blocks are mixed
+     between -lo and -hi by how much they changed. */
+  --diff-same: #e6e6e6;
+  --diff-grow-lo: #fde4d2;
+  --diff-grow-hi: #e8604c;
+  --diff-shrink-lo: #d9f0d3;
+  --diff-shrink-hi: #5cb563;
+  --diff-new: #d6e6f5;
+  --diff-new-line: #0067c0;
+
+  /* Panels, and the buttons and boxes in them. */
+  --radius: 8px;
+  --radius-s: 4px;
+  /* For what covers the window's own content: dialogs, toasts, the transfer panel. */
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  --scroll-thumb: #8a8a8a;
+  --ease: 170ms cubic-bezier(0.2, 0, 0, 1);
+  --mono: "Cascadia Mono", Consolas, "Malgun Gothic", monospace;
+
+  font-family: "Segoe UI Variable", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  color-scheme: light;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #202020;
+    --panel: #2b2b2b;
+    --sidebar: #202020;
+    --text: #f5f5f5;
+    --muted: #b0b0b0;
+    --line: #3d3d3d;
+    --line-strong: #5a5a5a;
+    --hover: #383838;
+    --sel: #2d4356;
+    --sel-line: #4f86ad;
+    --accent: #4cc2ff;
+    --on-accent: #00263d;
+    --accent-text: #4cc2ff;
+    --danger: #ff99a4;
+    --on-danger: #3b0a0e;
+    --warn-bg: #433519;
+    --warn-text: #f5dc94;
+    --err-bg: #442726;
+    --ok: #6ccb5f;
+    --safe-bg: #1f3a28;
+    --safe-text: #8fe0a8;
+    --ai-bg: #2f2650;
+    --ai-text: #c3b1f5;
+
+    --dir: #dda63a;
+    --file: #8c949e;
+    --bar: #33536c;
+    --heat: #8a5120;
+
+    --grow-text: #ffaea3;
+    --shrink-text: #8fe0a8;
+    --new-text: #a3cbff;
+
+    --drive-1: #4cc2ff;
+    --drive-2: #6ccb8f;
+    --drive-3: #b79cf0;
+    --drive-4: #f0a35e;
+    --drive-5: #f08bb4;
+
+    --cat-system: #46566d;
+    --cat-program: #2f5591;
+    --cat-dev: #5a4791;
+    --cat-game: #8c3a55;
+    --cat-cache: #8a5126;
+    --cat-media: #1f6e5f;
+    --cat-document: #7a6614;
+    --cat-archive: #6b5139;
+    --cat-personal: #3d6d2e;
+    --cat-other: #505050;
+    --map-rest: #363636;
+    --map-rest-line: #474747;
+
+    --diff-same: #3a3a3a;
+    --diff-grow-lo: #553a2c;
+    --diff-grow-hi: #a8362c;
+    --diff-shrink-lo: #2b4a30;
+    --diff-shrink-hi: #2a7034;
+    --diff-new: #2d4356;
+    --diff-new-line: #4cc2ff;
+
+    --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    --scroll-thumb: #8f8f8f;
+    color-scheme: dark;
+  }
+}
+
+/* Every transition runs on --ease, so none is left when the system asks for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ease: 0ms linear;
+  }
+}

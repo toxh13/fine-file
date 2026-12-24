@@ -9,7 +9,6 @@ import {
 } from "d3-hierarchy";
 import { methodNote, v04, v05, type Category, type DiffInfo, type DiffNode, type MapNode } from "./api";
 import { driveKey, folderTitle, formatDate, formatSize, parentOf, pathKey, shown } from "./format";
-import "./v04.css";
 
 type Mode = "icicle" | "sunburst" | "treemap" | "mindmap";
 
@@ -225,7 +224,7 @@ interface Compared {
 
 // ---- labels -------------------------------------------------------------------
 
-/** The font the map's labels use (v04.css), for measuring them. */
+/** The font the map's labels use (panels.css), for measuring them. */
 const FONT = '11px "Segoe UI Variable", "Segoe UI", "Malgun Gothic", system-ui, sans-serif';
 let measure: CanvasRenderingContext2D | null | undefined;
 const widths = new Map<string, number>();

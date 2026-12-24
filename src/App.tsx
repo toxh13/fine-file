@@ -37,7 +37,6 @@ import { FavoritesSection, SidebarSection, pinDropAt, sideNavKeys, usePlaces } f
 import { Transfers } from "./Transfers";
 import { UpdateBanner, UpdateSettingsDialog, useUpdateOffered } from "./Updater";
 import { driveKey, folderTitle, formatSize, isSameOrInside, normalizePath, parentOf, pathKey, shown, timeAgo } from "./format";
-import "./App.css";
 
 /** v0.2 had one view for the window: the first tab gets it when no tabs were saved. */
 const VIEW_KEY = "fine-file.view";

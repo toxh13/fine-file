@@ -1,0 +1,1226 @@
+/* The window around the views: base styles, controls used everywhere, sidebar, tabs, banners, status
+   line, menus. Colours come from tokens.css. */
+
+/* ---- base ---- */
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+}
+
+/* Keyboard focus, the same everywhere. A control its box would clip sets its own offset. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+  transition:
+    background-color var(--ease),
+    border-color var(--ease),
+    color var(--ease);
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+input {
+  font: inherit;
+  color: inherit;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.app {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  /* One row exactly as tall as the window, so the table scrolls inside it. */
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  user-select: none;
+}
+
+/* The list gets what the sidebar can spare in the narrowest windows. */
+@media (max-width: 860px) {
+  .app {
+    grid-template-columns: 224px 1fr;
+  }
+}
+
+/* ---- buttons, fields, tags and messages used everywhere ---- */
+.btn {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--panel);
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.btn.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.btn.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  background: var(--accent);
+}
+
+.btn.danger {
+  border-color: transparent;
+  background: var(--danger);
+  color: var(--on-danger);
+}
+
+.btn.danger:hover:not(:disabled) {
+  filter: brightness(1.08);
+  background: var(--danger);
+}
+
+.btn.small {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.field.grow {
+  flex: 1;
+}
+
+.field input,
+.field select {
+  height: 30px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.field input:focus,
+.field select:focus {
+  border-color: var(--accent);
+}
+
+.field input:disabled,
+.field select:disabled {
+  opacity: 0.6;
+}
+
+.v04-tag {
+  flex: none;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 18px;
+  border-radius: var(--radius-s);
+  background: var(--sel);
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+
+.v04-tag.del,
+.v04-tag.broken {
+  background: var(--err-bg);
+  color: var(--danger);
+}
+
+.v04-tag.keep,
+.v04-tag.active {
+  background: var(--sel);
+  color: var(--accent-text);
+}
+
+.v04-tag.app {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.v04-tag.restored {
+  background: var(--hover);
+  color: var(--muted);
+}
+
+.v04-error,
+.v04-ok {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-s);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.v04-error {
+  background: var(--err-bg);
+  color: var(--danger);
+}
+
+.v04-ok {
+  background: var(--sel);
+}
+
+.v04-intro {
+  margin: 14px 0;
+  line-height: 1.6;
+}
+
+/* Not made into a hard link by the backend's rule; with the opt-in, it may (a warning colour). */
+.v04-tag.nolink {
+  background: var(--hover);
+  color: var(--muted);
+}
+
+.v04-tag.nolink.optin,
+.v04-tag.outside {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+/* ---- sidebar ---- */
+.sidebar {
+  background: var(--sidebar);
+  padding: 12px 8px;
+  overflow-y: auto;
+}
+
+.brand {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 2px 8px 10px;
+}
+
+.ver {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.place {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  position: relative;
+}
+
+.place:hover,
+.drive-main:hover {
+  background: var(--hover);
+}
+
+.place.active,
+.drive.active .drive-main {
+  background: var(--sel);
+}
+
+/* Where the window is: a bar at the left edge, as on the selected rows of the list. */
+.place.active::before,
+.drive.active .drive-main::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.drive {
+  margin-bottom: 6px;
+}
+
+.drive-main {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: var(--radius-s);
+  position: relative;
+}
+
+.drive-name {
+  font-weight: 550;
+}
+
+.usage {
+  height: 6px;
+  margin: 5px 0 4px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.usage span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.usage span.full {
+  background: var(--danger);
+}
+
+.drive-meta {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.drive-meta.live::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 5px 1px 0;
+  border-radius: 50%;
+  background: var(--file);
+}
+
+.drive-meta.live.watching::before {
+  background: var(--ok);
+}
+
+.drive-meta.live.stale {
+  color: var(--warn-text);
+}
+
+.drive-meta.live.stale::before {
+  background: var(--dir);
+}
+
+.drive-meta.live.error {
+  color: var(--danger);
+}
+
+.drive-meta.live.error::before {
+  background: var(--danger);
+}
+
+.scan {
+  margin: 2px 10px 0;
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.scan:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+/* A drive's "동기화" (or "스캔") and its "▾", joined into one split button. */
+.drive-actions {
+  display: flex;
+  margin: 2px 10px 0;
+}
+
+.drive-actions .scan {
+  margin: 0;
+}
+
+.drive-actions .scan:first-child {
+  border-radius: var(--radius-s) 0 0 var(--radius-s);
+}
+
+.drive-actions .scan.more {
+  margin-left: -1px;
+  padding: 3px 7px;
+  border-radius: 0 var(--radius-s) var(--radius-s) 0;
+  color: var(--muted);
+}
+
+/* The hovered (or open) half draws its whole border over the shared edge. */
+.drive-actions .scan:hover:not(:disabled),
+.drive-actions .scan:focus-visible,
+.drive-actions .scan.more.on {
+  position: relative;
+  z-index: 1;
+}
+
+.drive-actions .scan.more.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* A sync running: the dot pulses (still, when the system asks for less motion). */
+.drive-meta.live.syncing::before {
+  background: var(--accent);
+  animation: ff-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes ff-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drive-meta.live.syncing::before {
+    animation: none;
+  }
+}
+
+.side-sec + .side-sec {
+  margin-top: 4px;
+}
+
+.side-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--radius-s);
+}
+
+/* The section's name folds it, as in Explorer's navigation pane. */
+.side-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 6px 4px;
+  border-radius: var(--radius-s);
+  font-size: 11px;
+  color: var(--muted);
+  text-align: left;
+}
+
+.side-toggle:hover {
+  color: var(--text);
+}
+
+.side-chev {
+  display: inline-flex;
+  width: 10px;
+  transition: transform var(--ease);
+}
+
+.side-sec.folded .side-chev {
+  transform: rotate(-90deg);
+}
+
+/* The section's ⋯ menu. */
+.side-more {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 22px;
+  margin-top: 6px;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+}
+
+.side-more:hover:not(:disabled),
+.side-more.on {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.side-toggle:focus-visible,
+.side-more:focus-visible,
+.fav-item:focus-visible,
+.fav-unpin:focus-visible,
+.sidebar .drive-main:focus-visible,
+.sidebar .place:focus-visible {
+  outline-offset: -2px;
+}
+
+.fav-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.fav-li {
+  position: relative;
+}
+
+.place.fav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  min-height: 30px;
+}
+
+.fav-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+img.fav-icon {
+  object-fit: contain;
+}
+
+.fav-icon.fav-glyph {
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+.fav-icon.fav-glyph.k-folder {
+  color: var(--dir);
+}
+
+.fav-icon.fav-glyph.k-onedrive,
+.fav-icon.fav-glyph.k-onedrive_business {
+  color: var(--accent);
+}
+
+.fav-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fav-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fav-pin {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+/* A pinned folder not found: greyed, with "고정 해제" beside it. */
+.fav-item.missing {
+  color: var(--muted);
+  padding-right: 74px;
+}
+
+.fav-item.missing .fav-icon {
+  opacity: 0.5;
+}
+
+.fav-note {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fav-unpin {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  padding: 2px 7px;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--panel);
+}
+
+.fav-unpin:hover {
+  background: var(--hover);
+}
+
+.fav-rename {
+  display: block;
+  width: 100%;
+  margin: 1px 0;
+  padding: 5px 9px;
+  border: 1px solid var(--sel-line);
+  border-radius: var(--radius-s);
+  background: var(--panel);
+  outline: none;
+}
+
+/* Between the known places (and OneDrive) and the pinned folders, as Explorer draws it. */
+.fav-sep {
+  height: 1px;
+  margin: 4px 10px;
+  background: var(--line);
+}
+
+.fav-li.dragged .fav-item {
+  opacity: 0.45;
+}
+
+:root.fav-reordering,
+:root.fav-reordering * {
+  cursor: grabbing !important;
+}
+
+/* Where the folder goes: a line between the rows. */
+.fav-li.ins-before::before,
+.fav-li.pin-before::before,
+.fav-li.ins-after::after,
+.fav-li.pin-after::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.fav-li.ins-before::before,
+.fav-li.pin-before::before {
+  top: -1px;
+}
+
+.fav-li.ins-after::after,
+.fav-li.pin-after::after {
+  bottom: -1px;
+}
+
+/* Below the rows: a drop here pins at the end. Roomier while files are dragged over the window. */
+.fav-pad {
+  min-height: 6px;
+  margin: 0 2px;
+  border-radius: var(--radius-s);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.fav-pad.empty {
+  padding: 4px 10px 6px;
+  line-height: 1.45;
+}
+
+:root.file-drag .fav-pad {
+  min-height: 26px;
+  border: 1px dashed var(--line);
+}
+
+.side-head.pin-here,
+.fav-pad.pin-here,
+.fav-list.pin-here {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+  background: var(--sel);
+}
+
+/* The first run's offer to bring in Explorer's pinned folders. */
+.fav-offer {
+  margin: 6px 2px 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.fav-offer-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.fav-offer-actions button {
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  font-size: 12px;
+}
+
+.fav-offer-actions .primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.fav-offer-actions button:focus-visible {
+  outline-offset: 1px;
+}
+
+/* ---- main, and the folder tabs ---- */
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 8px 0 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab {
+  flex: 0 1 200px;
+  min-width: 90px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 4px 0 12px;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+  cursor: default;
+  position: relative;
+}
+
+.tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.tab.on {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* The tab shown: a line under its name. */
+.tab.on::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.tab-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tab-close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-s);
+  font-size: 10px;
+  color: var(--muted);
+  visibility: hidden;
+}
+
+.tab:hover .tab-close,
+.tab.on .tab-close {
+  visibility: visible;
+}
+
+.tab-close:hover {
+  background: var(--line);
+  color: var(--text);
+}
+
+.tab-new {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-s);
+  font-size: 17px;
+  color: var(--muted);
+}
+
+.tab-new:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* Every tab stays laid out (scroll positions, sizes); only the one shown is drawn and clickable. */
+.explorers {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* A panel on the window's ground. */
+.explorer {
+  position: absolute;
+  inset: 0 8px 8px 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.explorer.hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.table {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ---- banners ---- */
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-bottom: 1px solid var(--line);
+}
+
+.banner.error {
+  background: var(--err-bg);
+  color: var(--danger);
+}
+
+.banner button {
+  padding: 3px 12px;
+  border-radius: var(--radius-s);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.banner .grow {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.banner button.dismiss {
+  padding: 3px 8px;
+  background: none;
+  color: inherit;
+}
+
+.banner button.dismiss:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+/* Something the app puts right by itself (a sync of missed changes): told, not asked. */
+.banner.info {
+  background: var(--sel);
+  color: var(--text);
+}
+
+/* "자세히": a link to the help, beside the banner's button. */
+.banner button.link {
+  padding: 3px 4px;
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.banner button.link:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+/* The error a banner explains, in smaller type under it. */
+.banner-detail {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+/* A folder read through the admin session: read-only, and plainly so. */
+.banner.admin-read {
+  background: var(--err-bg);
+  color: var(--danger);
+}
+
+.admin-read-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.banner.update-banner {
+  flex: none;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  row-gap: 6px;
+}
+
+.update-banner .grow {
+  flex-basis: 320px;
+  padding-top: 3px;
+}
+
+.update-banner .muted {
+  font-size: 12px;
+}
+
+.update-notes {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.update-notes summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--accent-text);
+}
+
+.update-notes summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.update-notes-body {
+  max-height: 260px;
+  margin-top: 6px;
+  padding: 8px 12px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--panel);
+}
+
+.update-progress {
+  display: block;
+  max-width: 420px;
+  margin-top: 6px;
+}
+
+.update-progress .job-bar {
+  display: block;
+  margin: 0 0 2px;
+}
+
+.update-error {
+  color: var(--danger);
+  opacity: 1;
+  user-select: text;
+}
+
+/* What a screen reader says about the update (Updater.tsx): heard, not seen. */
+.update-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- status line, and the admin session on it ---- */
+.admin-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 14px;
+  background: var(--err-bg);
+  color: var(--danger);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.admin-bar-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.admin-bar-text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-bar-warn {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-size: 11px;
+}
+
+.admin-bar-error {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+.admin-bar-stop {
+  flex: none;
+  padding: 2px 10px;
+  border-radius: var(--radius-s);
+  border: 1px solid currentColor;
+  color: var(--danger);
+}
+
+.admin-bar-stop:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--on-danger);
+}
+
+.status {
+  display: flex;
+  gap: 18px;
+  padding: 5px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.admin {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* The admin session's bar (AdminSession.tsx), made to fit the status line. */
+.status .admin-bar {
+  margin: -3px 0;
+  padding: 1px 2px 1px 8px;
+  border: none;
+  border-radius: var(--radius-s);
+  gap: 6px;
+}
+
+.status .admin-bar-text {
+  flex: none;
+}
+
+.status .admin-bar-error {
+  max-width: 320px;
+}
+
+.status .admin-bar-stop {
+  padding: 0 8px;
+}
+
+/* While the session is up, it says what rights there are. */
+.status .admin-bar ~ .perm {
+  display: none;
+}
+
+/* A plan being made in the background (rules, or an AI asked). */
+.status .working {
+  color: var(--accent);
+}
+
+/* Its "멈추기": next to the text, and no taller than the status line. */
+.status .btn.working-stop {
+  height: 20px;
+  margin: -3px 0 -3px -10px;
+}
+
+/* ---- menus ---- */
+
+.menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 200px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.drive-menu {
+  min-width: 280px;
+  max-width: 350px;
+}
+
+.menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 12px;
+  border-radius: var(--radius-s);
+}
+
+.menu button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.menu hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 4px 0;
+}
+
+.danger {
+  color: var(--danger);
+}
+
+/* The command bar's menus (CommandBar.tsx): a check, an icon, the label and its key. */
+.menu.cmd-menu button:focus-visible {
+  outline: none;
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--sel-line);
+}
+
+.cmd-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cmd-menu-check {
+  flex: none;
+  width: 12px;
+  color: var(--accent);
+  font-weight: 650;
+  text-align: center;
+}
+
+.cmd-menu-icon {
+  flex: none;
+  display: inline-flex;
+  width: 16px;
+  color: var(--muted);
+}
+
+.menu button[aria-checked="true"] .cmd-menu-icon {
+  color: var(--accent);
+}
+
+.cmd-menu-label {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.cmd-menu-keys {
+  flex: none;
+  margin-left: 18px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.menu button:disabled .cmd-menu-row {
+  cursor: default;
+}
+
+/* "정리 계획 만들기 ▸" and the items that open beside the menu. */
+.menu-sub > .has-sub {
+  display: flex;
+  align-items: center;
+}
+
+.menu-sub > .has-sub.on {
+  background: var(--hover);
+}
+
+.sub-arrow {
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--muted);
+}
+
+.menu.flyout {
+  min-width: 260px;
+}
+
+.menu-label {
+  padding: 5px 12px 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.menu .menu-note {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* AI is off (or has no key): the item says how to turn it on. */
+.menu button.off {
+  color: var(--muted);
+}
+
+/* ---- toasts ---- */
+
+/* Above the transfer panel while it is shown (Transfers sets --transfers-h): they share the corner. */
+.toasts {
+  position: fixed;
+  right: 16px;
+  bottom: calc(40px + var(--transfers-h, 0px));
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 420px;
+}
+
+.toast {
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.toast.error {
+  border-color: var(--danger);
+}

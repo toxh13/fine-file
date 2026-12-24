@@ -20,10 +20,6 @@ import {
 import { Dialog } from "./Duplicates";
 import { driveKey, folderTitle, formatDate, formatSize, parentOf, shown } from "./format";
 import { Markdown, MarkdownInline } from "./markdown";
-import "./components.css";
-import "./v04.css";
-import "./v06.css";
-import "./v071.css";
 
 type Action = PlanStep["action"];
 type Level = PlanStep["risk"];

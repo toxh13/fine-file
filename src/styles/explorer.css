@@ -1,0 +1,1009 @@
+/* The view of a folder: toolbar, list, tree, icon grid. GridView, FileTable and TreeView place their
+   items by the heights set here (a row 28px, a tile 128px): change them there too. */
+
+/* ---- toolbar: the address and the search, and under them the command bar ---- */
+.toolbar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.toolbar-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nav {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-s);
+  font-size: 15px;
+}
+
+.nav:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+/* The address takes what the search leaves, and stays usable in the narrowest window (800 px). */
+.address {
+  flex: 1 1 0;
+  min-width: 150px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+}
+
+/* At the least window width the address gives way, so "이 폴더만" stays inside the window. */
+@media (max-width: 860px) {
+  .address {
+    min-width: 110px;
+  }
+}
+
+.address input {
+  width: 100%;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 0 10px;
+}
+
+/* A path longer than the box shows its end: the folder shown (Explorer.tsx scrolls it there). */
+.crumbs {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: text;
+}
+
+/* Room to click for typing a path, however long the folder's name is. */
+.crumbs::after {
+  content: "";
+  flex: 1 0 32px;
+}
+
+.crumb-wrap {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.crumb {
+  padding: 3px 6px;
+  border-radius: var(--radius-s);
+}
+
+.crumb:hover {
+  background: var(--hover);
+}
+
+.sep {
+  color: var(--muted);
+}
+
+/* About 340 px, narrower only when the address would get too small. */
+.search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 340px;
+  min-width: 190px;
+  max-width: 360px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  padding: 0 3px 0 8px;
+}
+
+.search:focus-within,
+.address:focus-within {
+  border-color: var(--accent);
+}
+
+.search-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.search input[type="text"],
+.search > input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+/* "이 폴더만": a small switch inside the box, "on" while it is. */
+.scope {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px 0 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.scope input {
+  margin: 0;
+  width: 12px;
+  height: 12px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.scope:hover {
+  color: var(--text);
+}
+
+.scope.on {
+  border-color: var(--sel-line);
+  background: var(--sel);
+  color: var(--text);
+}
+
+.scope:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The command bar. Its buttons keep their width: what does not fit folds into "⋯" (useFold
+   measures the overflow). The padding keeps a focus ring at its edges in sight. */
+.cmdbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin: -2px;
+  padding: 2px;
+  overflow: hidden;
+}
+
+.cmd-end {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  padding-left: 6px;
+}
+
+.cmd {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cmd:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.cmd.on {
+  background: var(--sel);
+  border-color: var(--sel-line);
+}
+
+.cmd:focus-visible,
+.nav:focus-visible,
+.crumb:focus-visible {
+  outline-offset: -1px;
+}
+
+.cmd.icon-btn {
+  justify-content: center;
+  width: 30px;
+  padding: 0;
+}
+
+.cmd.icon-btn.help-btn {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.cmd.more {
+  position: relative;
+}
+
+/* Plans wait to be looked at, and "계획" is in "⋯". */
+.cmd-dot {
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--panel);
+}
+
+.cmd-sep {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--line);
+}
+
+.cmd-caret {
+  margin-left: -2px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+/* Folded far: the labels go, the icons stay (each button keeps its name for screen readers). */
+.cmdbar.fold-2 .cmd-label,
+.cmdbar.fold-3 .cmd-label {
+  display: none;
+}
+
+/* The "계획" button's count of plans proposed over MCP that wait to be looked at. */
+.tool-badge {
+  display: inline-block;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 16px;
+  text-align: center;
+  vertical-align: 1px;
+}
+
+/* In the command bar the button's gap already sets it apart. */
+.cmd .tool-badge {
+  margin-left: -1px;
+}
+
+.search.modes {
+  flex-basis: 440px;
+  min-width: 270px;
+  max-width: 460px;
+  padding-left: 4px;
+}
+
+.search-mode {
+  flex: none;
+  display: inline-flex;
+  height: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+}
+
+.search-mode button {
+  height: 100%;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.search-mode button + button {
+  border-left: 1px solid var(--line);
+}
+
+.search-mode button:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.search-mode button.on {
+  background: var(--sel);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* No judge ready: still there, and says how to get one when pressed. */
+.search-mode button.not-ready:not(.on) {
+  opacity: 0.7;
+}
+
+.search-mode button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* AI mode: the box says so by its frame too. */
+.search.meaning {
+  border-color: var(--sel-line);
+}
+
+.search.meaning:focus-within {
+  border-color: var(--accent);
+}
+
+/* A run is out: the magnifier breathes. */
+.search.busy .search-icon {
+  color: var(--accent);
+  animation: jev-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes jev-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search.busy .search-icon {
+    animation: none;
+  }
+}
+
+/* ---- switches and buttons in a frame ---- */
+.view-toggle {
+  flex: none;
+  display: flex;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--bg);
+}
+
+.view-toggle button {
+  padding: 0 10px;
+  border-radius: var(--radius-s);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.view-toggle button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.view-toggle button.on {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+/* Buttons in the toggle's frame (the size map's own bar). */
+.tool {
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.tool:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.tool.on {
+  background: var(--sel);
+  border-color: var(--sel-line);
+  color: var(--text);
+}
+
+/* ---- the list (or tree, or icons) and the preview beside it ---- */
+.content {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.content > .preview {
+  min-width: 200px;
+  max-width: calc(100% - 320px);
+}
+
+/* Lies over the preview's left edge, so it adds no width of its own. */
+.divider {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 5px;
+  margin-right: -5px;
+  cursor: col-resize;
+}
+
+.divider:hover,
+.divider.dragging {
+  background: var(--sel-line);
+}
+
+/* ---- table ---- */
+.thead,
+.tr {
+  display: grid;
+  align-items: center;
+  column-gap: 12px;
+  padding: 0 14px;
+}
+
+.thead {
+  height: 30px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.th {
+  text-align: left;
+  height: 100%;
+  white-space: nowrap;
+}
+
+.th:hover {
+  color: var(--text);
+}
+
+.th.right,
+.right {
+  text-align: right;
+  justify-content: flex-end;
+}
+
+.arrow {
+  font-size: 9px;
+  margin-left: 4px;
+}
+
+.tbody {
+  flex: 1;
+  overflow-y: auto;
+  position: relative;
+}
+
+.tr {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 28px;
+  border: 1px solid transparent;
+  padding: 0 9px;
+  border-radius: var(--radius-s);
+}
+
+.tr:hover {
+  background: var(--hover);
+}
+
+.tr.sel {
+  background: var(--sel);
+}
+
+.tr.sel::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.tr.focus {
+  border-color: var(--sel-line);
+}
+
+.tr.dim .label {
+  opacity: 0.6;
+}
+
+.td {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+/* Sizes, counts and dates line up digit under digit. */
+.td:not(.name) {
+  font-variant-numeric: tabular-nums;
+}
+
+.td.name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.icon {
+  flex: none;
+  width: 16px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--file);
+}
+
+.icon.file {
+  width: 12px;
+  height: 15px;
+  margin: 0 2px;
+  clip-path: polygon(0 0, 70% 0, 100% 28%, 100% 100%, 0 100%);
+}
+
+.icon.dir {
+  background: var(--dir);
+  clip-path: polygon(0 12%, 40% 12%, 50% 0, 100% 0, 100% 100%, 0 100%);
+}
+
+.icon.link {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.td.size {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 18px;
+}
+
+.bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--bar);
+  border-radius: 3px;
+}
+
+.num {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+  padding-right: 4px;
+}
+
+.rename {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--panel);
+  outline: none;
+}
+
+.empty {
+  padding: 40px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.td.change {
+  padding-right: 4px;
+}
+
+.change.grown {
+  color: var(--grow-text);
+}
+
+.change.shrunk {
+  color: var(--shrink-text);
+}
+
+.change.new {
+  color: var(--new-text);
+}
+
+.td.change.same,
+.td.change.unknown {
+  color: var(--muted);
+}
+
+/* A header that does not sort (위험도: answers come in a while after the rows). */
+.th.static {
+  display: flex;
+  align-items: center;
+  cursor: default;
+}
+
+.th.static:hover {
+  color: inherit;
+}
+
+/* The list's 위험도 column: jev's answer, a tag for reference. */
+.td.risk {
+  display: flex;
+  align-items: center;
+}
+
+.risk-badge {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-s);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.risk-badge.safe {
+  color: var(--safe-text);
+}
+
+.risk-badge.caution {
+  color: var(--warn-text);
+}
+
+.risk-badge.danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.td.score {
+  display: flex;
+  align-items: center;
+}
+
+.score-badge {
+  display: inline-block;
+  min-width: 40px;
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-s);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.score-badge.high {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.score-badge.mid {
+  color: var(--text);
+}
+
+.score-badge.low {
+  color: var(--muted);
+  border-style: dashed;
+}
+
+/* The program or game's own name after the folder's: it gives way first when the column is narrow. */
+.td.name .alias {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tr.sel .td.name .alias {
+  color: inherit;
+  opacity: 0.75;
+}
+
+/* ---- the bar over the list: a comparison, or the results of an AI search ---- */
+.diff-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* No comparison (no scan before this one, the folder is not in the scan…): the backend's reason. */
+.diff-bar.note {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+/* The two scans were made differently (MFT and a plain walk): what the list and the map's bars warn of. */
+.diff-method {
+  color: var(--warn-text);
+}
+
+.jev-bar {
+  align-items: center;
+}
+
+.jev-bar .jev-asking {
+  color: var(--accent);
+}
+
+.jev-bar .jev-query {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jev-bar .scope.jev-low {
+  margin: -2px 0;
+}
+
+/* the stop button while a search runs, its progress, and who judged the results shown. */
+.jev-bar .jev-stop {
+  align-self: center;
+  margin: -3px 0;
+}
+
+.jev-bar .jev-progress {
+  font-variant-numeric: tabular-nums;
+}
+
+.jev-bar .jev-engine {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
+.jev-bar .jev-engine.ollama {
+  border-color: var(--sel-line);
+  color: var(--text);
+}
+
+.ai-providers.judge-engines {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 12px;
+}
+
+.judge-models {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.judge-models .field {
+  flex: 1 1 240px;
+}
+
+/* The comparison bar's "크기 변화 끄기", at its end. */
+.diff-bar .diff-off {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+/* ---- tree ---- */
+.tree-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.tree-wrap.hidden {
+  display: none;
+}
+
+.tree .th {
+  display: flex;
+  align-items: center;
+}
+
+.tree-files {
+  margin-left: auto;
+  padding-right: 0;
+}
+
+.twisty {
+  flex: none;
+  width: 12px;
+  margin-right: -2px;
+  text-align: center;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.tr:hover .twisty:not(:empty) {
+  color: var(--text);
+}
+
+.tr.note:hover {
+  background: none;
+}
+
+/* ---- glyphs (items without a thumbnail) ---- */
+.glyph {
+  --g: 56px;
+  position: relative;
+  display: inline-block;
+  flex: none;
+  background: var(--file);
+}
+
+.glyph.dir {
+  width: var(--g);
+  height: calc(var(--g) * 0.78);
+  background: var(--dir);
+  border-radius: 3px;
+  clip-path: polygon(0 12%, 40% 12%, 50% 0, 100% 0, 100% 100%, 0 100%);
+}
+
+.glyph.file {
+  width: calc(var(--g) * 0.78);
+  height: var(--g);
+  clip-path: polygon(0 0, 70% 0, 100% 22%, 100% 100%, 0 100%);
+}
+
+.glyph-ext {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 14%;
+  text-align: center;
+  font-size: calc(var(--g) * 0.18);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--panel);
+}
+
+/* ---- icon grid ---- */
+.grid-view {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* Room for the scrollbar always: the columns do not change with how much a folder holds. */
+  scrollbar-gutter: stable;
+  position: relative;
+}
+
+.tile {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 4px 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+}
+
+.tile:hover {
+  background: var(--hover);
+}
+
+.tile.sel {
+  background: var(--sel);
+}
+
+.tile.focus {
+  border-color: var(--sel-line);
+}
+
+.tile.dim .tile-thumb,
+.tile.dim .tile-name {
+  opacity: 0.6;
+}
+
+.tile-thumb {
+  position: relative;
+  flex: none;
+  width: 96px;
+  height: 68px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tile-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 2px;
+}
+
+/* Junction or symbolic link: a small arrow badge, like Explorer's shortcut overlay. */
+.tile-thumb.link::after {
+  content: "↗";
+  position: absolute;
+  left: 10px;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  font-size: 10px;
+  line-height: 12px;
+  text-align: center;
+  color: var(--accent);
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+}
+
+.tile-name {
+  width: 100%;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.tile-size {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tile-rename {
+  width: 100%;
+  height: 22px;
+  margin: 2px 0 12px;
+  padding: 0 4px;
+  font-size: 12px;
+  text-align: center;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--panel);
+  outline: none;
+}
+
+/* ---- drag and drop ---- */
+
+/* Where files dragged over the window would go: a folder row or tile, a tab, a place or a drive,
+   or the whole list (the folder shown). */
+.drop-target {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.drop-target:not(.pane) {
+  background: var(--sel);
+}

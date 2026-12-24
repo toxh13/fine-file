@@ -1,6 +1,5 @@
 import { Fragment, type ReactNode } from "react";
 import { shown } from "./format";
-import "./v071.css";
 
 // ---- AI answers as formatted text ------------------------------------------------------
 //

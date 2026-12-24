@@ -1,0 +1,7 @@
+/* Every stylesheet, in cascade order. */
+@import "./tokens.css";
+@import "./shell.css";
+@import "./explorer.css";
+@import "./panels.css";
+@import "./dialogs.css";
+@import "./plans.css";

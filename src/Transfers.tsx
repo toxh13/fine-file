@@ -2,7 +2,6 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, ops, opEvents, type Conflict, type ConflictChoice, type JobInfo } from "./api";
 import { formatDate, formatSize, parentOf, shown, typeLabel } from "./format";
-import "./components.css";
 
 type Toast = (text: string, kind?: "info" | "error") => void;
 

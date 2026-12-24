@@ -5,10 +5,6 @@ import { api, ops, plans, v08, type UpdateOthers } from "./api";
 import { Dialog } from "./Duplicates";
 import { formatSize } from "./format";
 import { Markdown } from "./markdown";
-import "./components.css";
-import "./v04.css";
-import "./v06.css";
-import "./v08.css";
 
 // ---- v0.8: in-app updates ----------------------------------------------------------
 //

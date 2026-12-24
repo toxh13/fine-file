@@ -1,7 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { v04, type AdminStatus, type DriveInfo } from "./api";
 import { driveKey } from "./format";
-import "./v04.css";
 
 /**
  * Whether the admin session can read `path`: one on a drive letter of this computer. The helper

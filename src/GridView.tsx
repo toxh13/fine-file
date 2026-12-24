@@ -3,7 +3,6 @@ import { ops, type Entry } from "./api";
 import { pressItem } from "./FileTable";
 import { formatSize, shown } from "./format";
 import { focusTakenByConflict } from "./Transfers";
-import "./components.css";
 
 const TILE_W = 112;
 const TILE_H = 128;

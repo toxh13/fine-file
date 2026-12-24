@@ -3,10 +3,6 @@ import { v04, v07, type Leftover, type Plan, type Program, type ProgramList } fr
 import { ensureAdmin } from "./AdminSession";
 import { Dialog } from "./Duplicates";
 import { filetimeToDate, formatSize, parentOf, shown } from "./format";
-import "./components.css";
-import "./v04.css";
-import "./v06.css";
-import "./v07.css";
 
 // ---- installed programs and what they left behind ---------------------------------
 

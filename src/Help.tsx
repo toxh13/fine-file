@@ -1,9 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "./Duplicates";
-import "./components.css";
-import "./v04.css";
-import "./v06.css";
-import "./v07.css";
 
 // ---- help (F1), feature tooltips, first-run guide ----------------------------------
 

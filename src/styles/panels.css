@@ -1,0 +1,1497 @@
+/* What stands beside or over the list: details pane, 정리 도우미, transfers, size map. */
+
+/* ---- details pane (상세 정보): the item, its details, then its preview ---- */
+.preview {
+  flex: none;
+  width: var(--preview-w, 320px);
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+
+.preview-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 6px 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.preview-close {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+}
+
+.preview-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.preview-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  transition: opacity var(--ease);
+}
+
+/* The previous item's preview while the new one loads. */
+.preview-body.stale {
+  opacity: 0.45;
+}
+
+.preview-media {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 14px;
+  overflow: hidden;
+}
+
+.preview-media > img,
+.preview-media > video {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius-s);
+}
+
+.preview-media.audio > img {
+  max-height: 60%;
+}
+
+.preview-media audio {
+  width: 100%;
+  flex: none;
+}
+
+.preview .glyph {
+  --g: 112px;
+}
+
+.preview-pdf {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: none;
+  background: var(--bg);
+}
+
+.preview-text {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  font-family: "Cascadia Mono", Consolas, D2Coding, "Malgun Gothic", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  user-select: text;
+}
+
+.preview-note {
+  flex: none;
+  margin: 0;
+  padding: 5px 14px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.preview-text + .preview-note {
+  border-top: 1px solid var(--line);
+}
+
+.preview-media .preview-note {
+  padding: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.preview-note.error {
+  color: var(--danger);
+}
+
+.preview-empty {
+  margin: auto;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+}
+
+/* The pane scrolls as one: the item, its details, and the preview under them. */
+.details-scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.details-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 14px 10px;
+}
+
+.details-icon {
+  flex: none;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+}
+
+.details-icon > img {
+  max-width: 56px;
+  max-height: 56px;
+  object-fit: contain;
+  border-radius: 3px;
+}
+
+.preview .details-icon .glyph {
+  --g: 44px;
+}
+
+/* Several items: two of them, one behind the other. */
+.preview .details-icon.stack .glyph {
+  position: absolute;
+  --g: 36px;
+}
+
+.details-icon.stack .glyph:first-child {
+  left: 4px;
+  top: 2px;
+  opacity: 0.55;
+}
+
+.details-icon.stack .glyph:last-child {
+  right: 4px;
+  bottom: 2px;
+}
+
+.details-title {
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  user-select: text;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.preview-meta {
+  flex: none;
+  margin: 0;
+  padding: 2px 14px 12px;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 12px;
+  font-size: 12px;
+}
+
+.preview-meta dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.preview-meta dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.preview-path {
+  user-select: text;
+}
+
+/* The location, and the button that copies the full path. */
+.details-loc {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.details-loc .preview-path {
+  flex: 1;
+  min-width: 0;
+}
+
+.details-copy {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 20px;
+  margin-top: -2px;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+}
+
+.details-copy:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.details-copy:focus-visible {
+  outline-offset: -1px;
+}
+
+/* The share of the folder it is in. */
+.details-share {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.details-share-bar {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.details-share-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+/* "미리 보기": what the page can show of a file fills the rest of the pane (at least 240 px). */
+.details-preview {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+}
+
+.details-preview.fill {
+  flex: 1 0 240px;
+  min-height: 0;
+}
+
+.details-sub {
+  flex: none;
+  margin: 0;
+  padding: 8px 14px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.details-hint {
+  margin: 0;
+  padding: 2px 14px 14px;
+  font-size: 12px;
+}
+
+/* "관리자 권한으로 읽기" under a file this account may not read. */
+.preview-admin {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px 14px;
+  border-top: 1px solid var(--line);
+  text-align: center;
+  font-size: 12px;
+}
+
+.preview-admin p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.preview-admin .muted {
+  font-size: 11px;
+}
+
+.preview-admin button {
+  padding: 4px 14px;
+  border-radius: var(--radius-s);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* A hex dump keeps its columns. */
+.preview-text.hex {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+/* ---- the side pane's head: [상세 정보 | 정리 도우미] tabs, and one close button ---- */
+.preview-head.pane-head {
+  gap: 4px;
+  padding-left: 6px;
+}
+
+.pane-tabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-self: stretch;
+  gap: 2px;
+}
+
+.pane-tab {
+  position: relative;
+  flex: none;
+  padding: 0 10px;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pane-tab:hover {
+  color: var(--text);
+}
+
+.pane-tab.on {
+  color: var(--text);
+}
+
+/* The tab shown: a line on the head's bottom edge. */
+.pane-tab.on::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.pane-tab:focus-visible {
+  outline-offset: -4px;
+  border-radius: var(--radius-s);
+}
+
+/* The tab shown, under the head: laid out as the pane itself was (a column that fills it). */
+.pane-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- 정리 도우미: what it looks at, then its sections; the pane scrolls as one ---- */
+.ai-wait {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.ai-answer {
+  margin-top: 10px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.details-scroll.helper {
+  padding: 12px 14px 16px;
+  container-type: inline-size;
+}
+
+.helper-target {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+
+.helper-target-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.helper-target-row b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.helper-mark {
+  flex: none;
+  font-size: 13px;
+}
+
+.helper-target .muted {
+  font-size: 12px;
+  user-select: text;
+}
+
+.helper-target .helper-follow {
+  font-size: 11px;
+}
+
+.btn.helper-pin {
+  flex: none;
+  white-space: nowrap;
+}
+
+.btn.helper-pin.on,
+.btn.helper-chip.on {
+  border-color: var(--sel-line);
+  background: var(--sel);
+  color: var(--text);
+}
+
+/* 정리할 곳: chips over the rule buttons; they wrap in a narrow pane. */
+.helper-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  margin-bottom: 4px;
+}
+
+.helper-scope > .muted {
+  flex: none;
+  font-size: 12px;
+}
+
+.btn.helper-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.helper-scope-where {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* A rule plan found nothing: why, a reason a line. */
+.helper-nothing {
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-s);
+  background: var(--bg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.helper-nothing p {
+  margin: 0;
+  white-space: pre-line;
+  line-height: 1.55;
+  user-select: text;
+}
+
+.helper-nothing .btn {
+  margin-top: 8px;
+}
+
+/* 컴퓨터 전체: a line per drive. */
+.helper-runs {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.helper-runs li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.helper-runs li > span {
+  min-width: 0;
+}
+
+.helper-runs li.error > span {
+  color: var(--danger);
+}
+
+/* Another item's request is out: the buttons wait for it. */
+.helper-busy {
+  flex: none;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  background: var(--sel);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.details-scroll.helper .v06-section {
+  flex: none;
+  padding: 12px 0;
+}
+
+.details-scroll.helper .v06-section-head {
+  flex-wrap: wrap;
+}
+
+.details-scroll.helper .ai-answer {
+  max-height: none;
+}
+
+.helper-made {
+  margin: 8px 0 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* "이 내용을 보낼까요?", in the pane. */
+.helper-send {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.helper-send h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.helper-send p.muted {
+  margin: 4px 0 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.helper-send .ai-preview-text {
+  max-height: 40vh;
+}
+
+.helper-send .actions {
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+/* One-line lists: name, what it does (cut by CSS only), chevron. */
+.helper-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.helper-list li + li {
+  border-top: 1px solid var(--line);
+}
+
+.helper-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  text-align: left;
+}
+
+.helper-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.helper-row.busy,
+.helper-row.busy:disabled {
+  background: var(--sel);
+  opacity: 1;
+}
+
+.helper-row b {
+  flex: none;
+  font-weight: 600;
+}
+
+.helper-row-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.helper-row-go {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.helper-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.details-scroll.helper .helper-ai-head {
+  flex-wrap: nowrap;
+}
+
+.helper-to {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helper-ai-head .btn {
+  flex: none;
+  margin-left: auto;
+}
+
+@container (max-width: 300px) {
+  .helper-row {
+    flex-wrap: wrap;
+  }
+
+  .helper-row-desc {
+    order: 3;
+    flex-basis: 100%;
+    white-space: normal;
+  }
+
+  .details-scroll.helper .helper-ai-head {
+    flex-wrap: wrap;
+  }
+
+  .helper-to {
+    order: 3;
+    flex-basis: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+  }
+}
+
+/* ---- formatted AI text (markdown.tsx) ---- */
+.md {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.md .md-p {
+  margin: 0 0 8px;
+}
+
+.md .md-h {
+  margin: 12px 0 6px;
+  color: var(--text);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.md .md-h1 {
+  font-size: 15px;
+}
+
+.md .md-h2 {
+  font-size: 14px;
+}
+
+.md .md-h3 {
+  font-size: 13px;
+}
+
+.md .md-list {
+  margin: 0 0 8px;
+  padding-left: 22px;
+}
+
+.md .md-list li {
+  margin: 2px 0;
+}
+
+.md .md-list li::marker {
+  color: var(--muted);
+}
+
+.md .md-list .md-list {
+  margin: 2px 0 4px;
+  padding-left: 18px;
+}
+
+/* A fenced block under a list item. */
+.md .md-list .md-pre {
+  margin: 4px 0;
+}
+
+.md strong {
+  font-weight: 700;
+}
+
+.md .md-code {
+  padding: 0 4px;
+  border-radius: var(--radius-s);
+  background: var(--hover);
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+.md .md-pre {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.md .md-quote {
+  margin: 0 0 8px;
+  padding: 2px 0 2px 10px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+
+.md .md-rule {
+  margin: 10px 0;
+  border: none;
+  border-top: 1px solid var(--line);
+}
+
+.md .md-url {
+  color: var(--muted);
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+
+.md .md-table-wrap {
+  margin: 0 0 8px;
+  overflow-x: auto;
+}
+
+.md .md-table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.md .md-table th,
+.md .md-table td {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.md .md-table th {
+  background: var(--hover);
+  font-weight: 600;
+}
+
+/* After the rules above, which give these their margins. */
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > :last-child {
+  margin-bottom: 0;
+}
+
+/* ---- transfer panel ---- */
+.transfers {
+  position: fixed;
+  right: 16px;
+  bottom: 40px;
+  z-index: 15;
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  max-height: min(420px, 60vh);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.transfers-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 6px;
+}
+
+.transfers.open .transfers-head {
+  border-bottom: 1px solid var(--line);
+}
+
+.transfers-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: var(--radius-s);
+  text-align: left;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.transfers-title:hover {
+  background: var(--hover);
+}
+
+.transfers-title .muted {
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.transfers-btn {
+  flex: none;
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.transfers-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.transfers > .job-bar {
+  margin: 0 14px 10px;
+}
+
+.transfers-list {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.job {
+  padding: 10px 14px;
+}
+
+.job + .job {
+  border-top: 1px solid var(--line);
+}
+
+.job-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.job-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 550;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.job-state {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.job.done .job-state {
+  color: var(--ok);
+}
+
+/* Done, but not all of it. */
+.job.done.troubled .job-state {
+  color: var(--warn-text);
+}
+
+.job.failed .job-state {
+  color: var(--danger);
+}
+
+.job.waiting .job-state {
+  color: var(--warn-text);
+}
+
+.job-current {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* A question lost to a reload: the answers that leave everything there as it is. */
+.job-lost {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.job-bar {
+  position: relative;
+  height: 6px;
+  margin: 6px 0 4px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.job-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width var(--ease);
+}
+
+.job-bar.waiting span {
+  background: var(--dir);
+}
+
+/* Nothing counted yet: a sliding stripe instead of a fill. */
+.job-bar.unknown span {
+  width: 30%;
+  animation: job-unknown 1.2s ease-in-out infinite;
+}
+
+@keyframes job-unknown {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .job-bar.unknown span {
+    width: 100%;
+    opacity: 0.4;
+    animation: none;
+  }
+}
+
+.job-meta {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.job-errors-toggle {
+  margin: 4px 0 0 -4px;
+  padding: 2px 4px;
+  font-size: 12px;
+  color: var(--danger);
+  border-radius: var(--radius-s);
+}
+
+.job-errors-toggle:hover {
+  background: var(--hover);
+}
+
+.job-errors {
+  list-style: none;
+  max-height: 140px;
+  overflow-y: auto;
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  font-size: 12px;
+  border-radius: var(--radius-s);
+  background: var(--err-bg);
+  user-select: text;
+}
+
+.job-errors li {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0;
+}
+
+.job-error-name {
+  overflow-wrap: anywhere;
+}
+
+/* ---- size map ---- */
+.map-view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+}
+
+.map-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.map-title {
+  flex: 1 1 160px;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.map-title b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.map-title .muted {
+  font-size: 12px;
+}
+
+.map-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.map-svg {
+  display: block;
+  font-size: 11px;
+  transition: opacity var(--ease);
+}
+
+/* The map of the folder before, while the new one loads. */
+.map-canvas.stale .map-svg {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.map-cell > rect,
+.map-cell > path,
+.map-cell > circle {
+  stroke: var(--panel);
+  stroke-width: 1;
+}
+
+.map-cell.dir,
+.map-cell.root {
+  cursor: pointer;
+}
+
+.map-cell text {
+  fill: var(--text);
+  pointer-events: none;
+}
+
+.map-cell text.map-size {
+  fill-opacity: 0.78;
+}
+
+/* Treemap folders show through as frames and header lines, lighter than what is in them. */
+.map-treemap .map-cell.inner > rect {
+  fill-opacity: 0.55;
+}
+
+.map-hover {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.map-hatch-bg {
+  fill: var(--map-rest);
+}
+
+.map-hatch-line {
+  stroke: var(--map-rest-line);
+  stroke-width: 3;
+}
+
+.cat-system > :first-child,
+.map-swatch.cat-system {
+  fill: var(--cat-system);
+  background: var(--cat-system);
+}
+
+.cat-program > :first-child,
+.map-swatch.cat-program {
+  fill: var(--cat-program);
+  background: var(--cat-program);
+}
+
+.cat-dev > :first-child,
+.map-swatch.cat-dev {
+  fill: var(--cat-dev);
+  background: var(--cat-dev);
+}
+
+.cat-game > :first-child,
+.map-swatch.cat-game {
+  fill: var(--cat-game);
+  background: var(--cat-game);
+}
+
+.cat-cache > :first-child,
+.map-swatch.cat-cache {
+  fill: var(--cat-cache);
+  background: var(--cat-cache);
+}
+
+.cat-media > :first-child,
+.map-swatch.cat-media {
+  fill: var(--cat-media);
+  background: var(--cat-media);
+}
+
+.cat-document > :first-child,
+.map-swatch.cat-document {
+  fill: var(--cat-document);
+  background: var(--cat-document);
+}
+
+.cat-archive > :first-child,
+.map-swatch.cat-archive {
+  fill: var(--cat-archive);
+  background: var(--cat-archive);
+}
+
+.cat-personal > :first-child,
+.map-swatch.cat-personal {
+  fill: var(--cat-personal);
+  background: var(--cat-personal);
+}
+
+.cat-other > :first-child,
+.map-swatch.cat-other {
+  fill: var(--cat-other);
+  background: var(--cat-other);
+}
+
+.map-message {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px;
+  text-align: center;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.map-message.error {
+  color: var(--text);
+}
+
+.map-tip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  min-width: 160px;
+  max-width: 320px;
+  padding: 8px 10px;
+  font-size: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  pointer-events: none;
+}
+
+.map-tip[hidden] {
+  display: none;
+}
+
+.map-tip-name {
+  margin-bottom: 4px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.map-tip dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.map-tip dt {
+  color: var(--muted);
+}
+
+.map-tip dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.map-tip-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.map-legend {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 6px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.map-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.map-key.off {
+  opacity: 0.45;
+}
+
+.map-key .muted {
+  font-variant-numeric: tabular-nums;
+}
+
+.map-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+
+.map-swatch.rest {
+  background: repeating-linear-gradient(45deg, var(--map-rest) 0 2px, var(--map-rest-line) 2px 4px);
+}
+
+.map-mindmap {
+  cursor: grab;
+  touch-action: none;
+}
+
+.map-mindmap.dragging,
+.map-mindmap.dragging .map-cell {
+  cursor: grabbing;
+}
+
+.map-links {
+  fill: none;
+  stroke: var(--muted);
+  stroke-opacity: 0.45;
+  stroke-width: 1.2;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.map-mindmap .map-cell > circle {
+  stroke-width: 1.5;
+}
+
+/* Labels are part of the node there (bigger to aim at), with a halo over the branches. */
+.map-mindmap .map-cell text {
+  pointer-events: auto;
+  paint-order: stroke;
+  stroke: var(--panel);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.map-mindmap .map-hover,
+.map-mindmap .map-diff-new {
+  vector-effect: non-scaling-stroke;
+}
+
+.map-toggle {
+  cursor: pointer;
+}
+
+.map-toggle circle {
+  fill: var(--panel);
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.map-toggle path {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+.map-toggle:hover circle {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.map-mind-help {
+  position: absolute;
+  left: 8px;
+  bottom: 6px;
+  max-width: calc(100% - 16px);
+  padding: 1px 6px;
+  border-radius: var(--radius-s);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.map-diff-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* No comparison (no scan before this one, and the like): the backend's reason. */
+.map-diff-bar.note {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.map-diff-new {
+  fill: none;
+  stroke: var(--diff-new-line);
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.map-swatch.diff-grow,
+.map-swatch.diff-shrink {
+  width: 26px;
+}
+
+.map-swatch.diff-grow {
+  background: linear-gradient(90deg, var(--diff-grow-lo), var(--diff-grow-hi));
+}
+
+.map-swatch.diff-shrink {
+  background: linear-gradient(90deg, var(--diff-shrink-lo), var(--diff-shrink-hi));
+}
+
+.map-swatch.diff-new {
+  background: var(--diff-new);
+  box-shadow: inset 0 0 0 2px var(--diff-new-line);
+}
+
+.map-swatch.diff-same {
+  background: var(--diff-same);
+}
+
+.map-tip dd.map-change {
+  font-weight: 600;
+}
+
+.map-tip-removed {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.map-tip-removed ul {
+  margin: 2px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.map-tip-removed li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.map-tip-removed li > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.map-tip-removed li > .muted {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.map-tip-sub {
+  color: var(--muted);
+}
