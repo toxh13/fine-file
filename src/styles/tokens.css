@@ -22,7 +22,7 @@
   --warn-bg: #fff4ce;
   --warn-text: #6b4a00;
   --err-bg: #fde7e9;
-  --ok: #0f7b0f;
+  --ok: #0e730e;
   --safe-bg: #e3f4e8;
   --safe-text: #17663a;
   --ai-bg: #efe9fb;
@@ -92,7 +92,6 @@
   color: var(--text);
   background: var(--bg);
   color-scheme: light;
-  scrollbar-color: var(--scroll-thumb) transparent;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -160,6 +159,39 @@
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
     --scroll-thumb: #8f8f8f;
     color-scheme: dark;
+  }
+}
+
+/* Scrollbars in every page: a thumb on nothing, without arrow buttons. `scrollbar-width` and
+   `scrollbar-color` would turn these rules off and bring the arrows back, so neither is set
+   ("none", which hides a bar, may be). In forced colours the system draws its own. */
+@media (forced-colors: none) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-button {
+    display: none;
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  /* Drawn narrower than the bar, which is what the pointer has to hit. */
+  ::-webkit-scrollbar-thumb {
+    min-width: 32px;
+    min-height: 32px;
+    border: 2px solid transparent;
+    border-radius: 5px;
+    background: var(--scroll-thumb) content-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active {
+    background-color: var(--muted);
   }
 }
 

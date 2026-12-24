@@ -422,6 +422,7 @@
 .conflict-foot label {
   display: flex;
   align-items: center;
+  min-height: 24px;
   gap: 6px;
   cursor: pointer;
 }
@@ -597,6 +598,7 @@
 /* Auto-select over program folders (opt-in), the hard-link job, the prompts. */
 .dup-check {
   display: inline-flex;
+  min-height: 24px;
   align-items: flex-start;
   gap: 6px;
   cursor: pointer;

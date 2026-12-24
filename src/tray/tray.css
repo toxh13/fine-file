@@ -2,7 +2,6 @@
    the window's own stylesheets are not loaded here. */
 * {
   box-sizing: border-box;
-  scrollbar-width: thin;
 }
 
 :focus-visible {
@@ -10,7 +9,8 @@
   outline-offset: -2px;
 }
 
-/* The popup is a window without a frame: Windows 11 rounds it, and its edge is drawn here. */
+/* The popup is a window without a frame: Windows 11 rounds it (resident.rs asks for that), and its
+   edge is drawn here, by .card and .quick. */
 html,
 body {
   margin: 0;
@@ -111,6 +111,7 @@ ul {
 .card {
   padding: 12px 14px;
   border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
 }
 
 .card-head {
@@ -154,6 +155,7 @@ ul {
   flex-direction: column;
   height: 100vh;
   border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
 }
 
 .quick-search {
@@ -189,16 +191,24 @@ ul {
   color: var(--muted);
 }
 
-.quick-problem {
+.quick-problem,
+.quick-waiting {
   flex: none;
   margin: 0 12px 8px;
   padding: 8px 10px;
   border-radius: var(--radius-s);
-  background: var(--err-bg);
-  color: var(--danger);
   font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.quick-problem {
+  background: var(--err-bg);
+  color: var(--danger);
+}
+
+.quick-waiting {
+  background: var(--sel);
 }
 
 .quick-body {
@@ -244,7 +254,7 @@ ul {
   color: var(--text);
 }
 
-/* Found for what was typed before: Enter waits for the new list. */
+/* Found for what was typed before: Enter opens the first of the new list. */
 .old .row[aria-selected="true"] {
   background: none;
 }
@@ -312,11 +322,19 @@ ul {
   padding: 0 8px;
 }
 
+/* Name, bar, percent, button: columns of one width in every row, so the bars start at one place
+   whatever a name or a button says. */
 .quick-drive-line {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px 36px 88px;
   align-items: center;
   gap: 10px;
   min-height: 34px;
+}
+
+/* In place of the bar and the percent. */
+.quick-drive-line .use-none {
+  grid-column: 2 / 4;
 }
 
 .quick-failed {
@@ -346,8 +364,6 @@ ul {
 }
 
 .quick-unscanned {
-  flex: none;
-  min-width: 76px;
   font-size: 12px;
   text-align: center;
   color: var(--muted);

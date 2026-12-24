@@ -112,7 +112,7 @@ test("text keeps 4.5:1 on what it is drawn on, light and dark", () => {
     ["on-file", ["file"]],
     ["danger", ["bg", "panel", "hover", "sel", "err-bg"]],
     ["warn-text", ["panel", "sel", "warn-bg"]],
-    ["ok", ["panel"]],
+    ["ok", ["panel", "hover", "sel"]],
     ["safe-text", ["panel", "bg", "safe-bg"]],
     ["ai-text", ["ai-bg"]],
     // The size map's labels, on every fill.
@@ -280,4 +280,44 @@ test("no class of the old stylesheets is lost", () => {
     .map((f) => readFileSync(new URL(f, SRC), "utf8"))
     .join("\n");
   for (const c of Object.keys(DROPPED)) assert.doesNotMatch(tsx, new RegExp(`className=\\{?["\`][^"\`]*(?<![\\w-])${c}(?![\\w-])`), c);
+});
+
+/** What the rules of one selector outside any @media say. */
+function rule(css: string, selector: string): Vars {
+  const flat = css.replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
+  const said: Vars = {};
+  for (const [, selectors, body] of flat.matchAll(/([^{}]+)\{([^{}]*)\}/g))
+    if (selectors.split(",").some((s) => s.trim() === selector))
+      for (const [, name, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)) said[name] = value.trim();
+  assert.ok(Object.keys(said).length, `no rule for ${selector}`);
+  return said;
+}
+
+test("scrollbars are drawn here, without arrows, and are the system's in forced colours", () => {
+  const all = [...sheets(), { name: TRAY, css: read(TRAY) }];
+  // Either property turns ::-webkit-scrollbar off, and brings the arrows back. "none" hides the bar.
+  for (const { name, css } of all) assert.doesNotMatch(css, /scrollbar-color|scrollbar-width:(?!\s*none)/, name);
+  const own = mediaBlock(read("tokens.css"), "forced-colors: none");
+  const strip = mediaBlock(read("shell.css"), "forced-colors: none");
+  assert.match(own, /::-webkit-scrollbar-button\s*\{\s*display:\s*none/);
+  for (const { name, css } of all) assert.doesNotMatch(css.replace(own, "").replace(strip, ""), /::-webkit-scrollbar/, name);
+});
+
+test("small buttons are at least 24px high (WCAG 2.5.8)", () => {
+  const css = sheets().map((s) => s.css).join("\n");
+  const px = (r: Vars) => Math.max(...["height", "min-height"].map((p) => parseFloat(r[p] ?? "0")));
+  const small = [
+    ".scan", ".scope", ".side-more", ".tab-close", ".fav-unpin", ".banner button", ".admin-bar-stop", ".status .btn.working-stop",
+    ".details-copy", ".job-errors-toggle", ".update-notes summary", ".plan-group-toggle", ".plan-more", ".plan-root", ".dup-check", ".plan-all",
+    ".conflict-foot label", ".btn.small",
+  ];
+  for (const s of small) assert.ok(px(rule(css, s)) >= 24, `${s} is ${px(rule(css, s))}px`);
+  // The buttons fill it, inside a border of 1px.
+  assert.ok(px(rule(css, ".search-mode")) >= 26);
+  for (const s of [".side-more", ".tab-close", ".details-copy"]) assert.ok(parseFloat(rule(css, s).width) >= 24, s);
+  assert.ok(px(rule(read(TRAY), ".plain")) >= 24 && px(rule(read(TRAY), ".quick-foot button")) >= 24);
+});
+
+test("the bars of the quick panel's drives start at one place", () => {
+  assert.match(rule(read(TRAY), ".quick-drive-line")["grid-template-columns"], /^minmax\(0, 1fr\) \d+px \d+px \d+px$/);
 });

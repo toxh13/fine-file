@@ -126,7 +126,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
+  height: 24px;
   padding: 0 7px 0 5px;
   border: 1px solid var(--line);
   border-radius: var(--radius-s);
@@ -284,7 +284,7 @@
 .search-mode {
   flex: none;
   display: inline-flex;
-  height: 22px;
+  height: 26px;
   border: 1px solid var(--line);
   border-radius: var(--radius-s);
   overflow: hidden;
