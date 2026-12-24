@@ -30,6 +30,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows_sys::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY,
 };
@@ -72,6 +73,13 @@ const TRAY_CHECK: Duration = Duration::from_secs(30);
 const TRAY_RECHECK: Duration = Duration::from_secs(5);
 const TRAY_MISSES: u32 = 3;
 
+/// Tries at an app.json another program has open, and the time between them.
+/// Few, since the app starts meanwhile.
+const READ_TRIES: u32 = 5;
+const READ_AGAIN: Duration = Duration::from_millis(100);
+/// How long a popup's window that was just let go may take to be gone.
+const TEARDOWN: Duration = Duration::from_millis(100);
+
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Where Windows keeps what Task Manager's startup list turned off.
 const RUN_APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
@@ -79,6 +87,8 @@ const RUN_APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\
 const HOTKEY_BAD: &str = "쓸 수 없는 단축키예요. Ctrl, Alt, Win 중 하나와 다른 키를 함께 눌러 주세요";
 const HOTKEY_EDITING: &str = "Ctrl과 키 하나는 복사, 붙여넣기처럼 다른 프로그램에서 쓰는 단축키예요. Alt나 Shift도 함께 눌러 주세요";
 const HOTKEY_TAKEN: &str = "다른 프로그램이 이미 쓰고 있는 단축키예요. 다른 조합으로 바꿔 주세요";
+const UNREAD: &str = "앱 설정 파일을 읽지 못해서 바꾼 설정을 저장하지 않았어요. fine-file을 완전히 끄고 다시 켠 뒤에 바꿔 주세요";
+const HOTKEY_UNREAD: &str = "앱 설정 파일을 읽지 못해서 단축키를 켜지 않았어요. fine-file을 완전히 끄고 다시 켜 주세요";
 const NO_TRAY: &str = "알림 영역에 아이콘이 없어서 창을 숨기지 않았어요";
 const NOT_MAIN: &str = "이 화면에서는 할 수 없는 일이에요";
 
@@ -118,6 +128,29 @@ fn load_from(path: &Path) -> Result<AppSettings, String> {
         let _ = fs::rename(path, path.with_extension("json.bad"));
         AppSettings::default()
     }))
+}
+
+/// `load_from`, tried again for a moment while another program (a backup, an
+/// antivirus) keeps the file from being read.
+fn load_patiently(path: &Path) -> Result<AppSettings, String> {
+    let mut read = load_from(path);
+    for _ in 1..READ_TRIES {
+        if read.is_ok() {
+            break;
+        }
+        std::thread::sleep(READ_AGAIN);
+        read = load_from(path);
+    }
+    read
+}
+
+/// Saves the settings, but never over a file that could not be read
+/// (`unread`): what the user had chosen is still in it.
+fn save_settings(path: &Path, unread: bool, new: &AppSettings) -> Result<(), String> {
+    if unread {
+        return Err(UNREAD.into());
+    }
+    save_to(path, new).map_err(|e| format!("앱 설정을 저장하지 못했어요: {e}"))
 }
 
 // ---- where a popup goes -----------------------------------------------------------
@@ -313,6 +346,8 @@ impl Autostart {
 
 pub struct Resident {
     settings: Mutex<AppSettings>,
+    /// app.json is there and could not be read at the start: nothing is saved over it.
+    unread: AtomicBool,
     /// Held while settings are changed, so two changes do not mix. Never
     /// taken on the UI thread, which a change waits for (the hotkey).
     changing: Mutex<()>,
@@ -333,6 +368,7 @@ impl Default for Resident {
         let (to_worker, from_app) = channel();
         Resident {
             settings: Mutex::default(),
+            unread: AtomicBool::new(false),
             changing: Mutex::default(),
             hotkey: Mutex::default(),
             recording: AtomicBool::new(false),
@@ -417,7 +453,7 @@ pub async fn app_settings_set(
             may_save_hotkey(h, saved.as_deref())?;
         }
         let new = AppSettings { close_to_tray, hotkey };
-        save_to(&config_path(), &new).map_err(|e| format!("앱 설정을 저장하지 못했어요: {e}"))?;
+        save_settings(&config_path(), state.unread.load(Ordering::SeqCst), &new)?;
         *state.settings.lock().unwrap() = new.clone();
         apply_hotkey(&app, new.hotkey.as_deref());
         Autostart::of(&app)?.set(autostart)?;
@@ -448,8 +484,7 @@ pub async fn hide_main(app: AppHandle) -> Result<(), String> {
     if !tray_there(&app) {
         return Err(NO_TRAY.into());
     }
-    let window = app.get_webview_window(MAIN).ok_or(NO_TRAY)?;
-    window.hide().map_err(|e| format!("창을 숨기지 못했어요: {e}"))
+    conceal_main(&app).map_err(|e| format!("창을 숨기지 못했어요: {e}"))
 }
 
 #[tauri::command]
@@ -521,9 +556,9 @@ pub async fn card_height(app: AppHandle, height: f64) {
 /// A key combination that can be taken from every program at once: one with
 /// Ctrl, Alt or Win, since a bare key or Shift with a letter is typing. Ctrl
 /// with one key is copying, saving and the like in other programs, and only
-/// F1 to F24 go with it alone. What Windows keeps for itself (Ctrl+Shift+Esc,
-/// Alt+F4) it refuses at registering. `readHotkey` in src/hotkey.ts has the
-/// same rule.
+/// F1 to F24 go with it alone. Others are left to the registering, which may
+/// refuse them (on the PC tried, Ctrl+Shift+Esc and Alt+F4 were). `readHotkey`
+/// in src/hotkey.ts has the same rule.
 fn parse_hotkey(text: &str) -> Result<Shortcut, String> {
     let key: Shortcut = text.parse().map_err(|_| HOTKEY_BAD)?;
     if !key.mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER) {
@@ -603,14 +638,32 @@ pub fn on_close(setting: Option<bool>, tray_ok: bool) -> CloseAction {
     }
 }
 
-/// Shows the window, out of the tray or the taskbar, in front.
-fn bring_main(app: &AppHandle) {
-    let Some(window) = app.get_webview_window(MAIN) else { return };
-    if window.is_minimized().unwrap_or(false) {
-        let _ = window.unminimize();
-    }
-    let _ = window.show();
-    let _ = window.set_focus();
+/// Shows the window, out of the tray or the taskbar, in front, its page first
+/// (`page_visible`). This and `conceal_main` are the only ways the window is
+/// shown and hidden, each in one go on the UI thread: were they mixed, a page
+/// that takes itself for hidden could stay behind a window that is seen.
+pub fn bring_main(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window(MAIN) else { return };
+        page_visible(&window, true);
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        let _ = window.show();
+        let _ = window.set_focus();
+    });
+}
+
+/// Hides the window into the tray, and tells its page.
+fn conceal_main(app: &AppHandle) -> tauri::Result<()> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window(MAIN) else { return };
+        if window.hide().is_ok() {
+            page_visible(&window, false);
+        }
+    })
 }
 
 /// Ends the app, after asking when work is under way.
@@ -635,7 +688,7 @@ pub fn close_requested(app: &AppHandle, label: &str) {
     match on_close(setting, tray_there(app)) {
         CloseAction::Quit => quit(app),
         CloseAction::Hide => {
-            if app.get_webview_window(MAIN).is_none_or(|w| w.hide().is_err()) {
+            if conceal_main(app).is_err() {
                 quit(app);
             }
         }
@@ -692,12 +745,24 @@ pub fn second_start(app: &AppHandle) {
 /// At the start of the app, with its window made and still hidden.
 pub fn setup(app: &AppHandle) -> io::Result<()> {
     let state = app.state::<Resident>();
-    let settings = load_from(&config_path()).unwrap_or_default();
-    apply_hotkey(app, settings.hotkey.as_deref());
+    let settings = load_patiently(&config_path()).unwrap_or_else(|e| {
+        eprintln!("app.json: {e}");
+        state.unread.store(true, Ordering::SeqCst);
+        // Nothing is taken for the user's choice: closing asks, and no key is taken from other programs.
+        AppSettings { close_to_tray: None, hotkey: None }
+    });
+    if state.unread.load(Ordering::SeqCst) {
+        state.hotkey.lock().unwrap().error = Some(HOTKEY_UNREAD.into());
+    } else {
+        apply_hotkey(app, settings.hotkey.as_deref());
+    }
     *state.settings.lock().unwrap() = settings;
     let tray = make_tray(app);
     if !tray || !std::env::args().any(|a| a == HIDDEN_ARG) {
         bring_main(app);
+    } else {
+        // Its window is not shown yet, but its page does not know.
+        let _ = conceal_main(app);
     }
     let Some(from_app) = state.from_app.lock().unwrap().take() else { return Ok(()) };
     let worker = Worker::new(app.clone());
@@ -808,7 +873,8 @@ impl Popup {
             }
             return;
         }
-        match self.build(app) {
+        // Its window of before may still be on its way out, and has the label until it is.
+        match twice(TEARDOWN, || self.build(app)) {
             Ok(()) => {
                 self.stage = Stage::Loading(Instant::now() + LOAD_WAIT);
                 self.put(app);
@@ -838,7 +904,7 @@ impl Popup {
             .maximizable(false)
             .minimizable(false)
             .build()
-            .map(|_| ())
+            .map(|window| round_corners(&window))
     }
 
     /// Moves the window to its place, at the size it has on that screen.
@@ -908,6 +974,24 @@ impl Popup {
     }
 }
 
+/// What `work` comes to, the second time when the first one failed.
+fn twice<T, E>(wait: Duration, mut work: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    work().or_else(|_| {
+        std::thread::sleep(wait);
+        work()
+    })
+}
+
+/// Rounds the window as Windows 11 rounds its flyouts. Windows 10 knows nothing
+/// of it and leaves the window square.
+fn round_corners(window: &WebviewWindow) {
+    let Ok(hwnd) = window.hwnd() else { return };
+    let round = DWMWCP_ROUND;
+    unsafe {
+        DwmSetWindowAttribute(hwnd.0 as HWND, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&raw const round).cast(), size_of_val(&round) as u32)
+    };
+}
+
 /// Whether `page` is among the embedded files. Looked for in their list:
 /// asked for by name, a page that is missing comes back as index.html, and
 /// the popup would show the whole app in a small window.
@@ -949,7 +1033,7 @@ fn show_without_focus(window: &WebviewWindow, show: bool) {
 }
 
 /// Tells the page whether it is seen (`document.visibilityState`), which
-/// WebView2 does not find out from its window: a hidden popup reads nothing.
+/// WebView2 does not find out from its window: a hidden page reads nothing.
 fn page_visible(window: &WebviewWindow, visible: bool) {
     let page: &tauri::Webview = window.as_ref();
     let _ = if visible { page.show() } else { page.hide() };
@@ -1109,7 +1193,7 @@ impl Worker {
     fn toggle_main(&self) {
         let Some(window) = self.app.get_webview_window(MAIN) else { return };
         if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
-            let _ = window.hide();
+            let _ = conceal_main(&self.app);
         } else {
             bring_main(&self.app);
         }
@@ -1302,6 +1386,56 @@ mod tests {
         save_to(&file, &off).unwrap();
         assert_eq!(load_from(&file), Ok(off));
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2, "no temp file stays");
+    }
+
+    /// Open for this test alone, as a backup or an antivirus may have it for a moment.
+    fn locked(file: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap()
+    }
+
+    #[test]
+    fn settings_locked_for_a_moment_are_read_after_it() {
+        let dir = Dir::new("moment");
+        let file = dir.0.join("app.json");
+        let saved = AppSettings { close_to_tray: Some(true), hotkey: None };
+        save_to(&file, &saved).unwrap();
+        let lock = locked(&file);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(READ_AGAIN / 2);
+            drop(lock);
+        });
+        assert_eq!(load_patiently(&file), Ok(saved));
+        release.join().unwrap();
+    }
+
+    #[test]
+    fn settings_that_stay_locked_are_not_written_over() {
+        let dir = Dir::new("locked");
+        let file = dir.0.join("app.json");
+        save_to(&file, &AppSettings { close_to_tray: Some(true), hotkey: None }).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let lock = locked(&file);
+        assert!(load_patiently(&file).is_err());
+        drop(lock);
+        let new = AppSettings::default();
+        assert_eq!(save_settings(&file, true, &new), Err(UNREAD.into()));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert_eq!(save_settings(&file, false, &new), Ok(()));
+        assert_eq!(load_from(&file), Ok(new));
+    }
+
+    #[test]
+    fn what_fails_once_is_tried_once_more() {
+        let tried = std::cell::Cell::new(0);
+        let work = |good: u32| {
+            tried.set(0);
+            twice(Duration::ZERO, || {
+                tried.set(tried.get() + 1);
+                if tried.get() >= good { Ok(tried.get()) } else { Err(tried.get()) }
+            })
+        };
+        assert_eq!((work(1), work(2), work(3)), (Ok(1), Ok(2), Err(2)));
     }
 
     #[test]

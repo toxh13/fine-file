@@ -33,6 +33,39 @@ function useMaximized(): boolean {
   return maximized;
 }
 
+/**
+ * Whether the caption buttons are not to look hovered: the window went to the tray under the
+ * pointer (its X was pressed), and the page is not told that the pointer left. Until it moves.
+ */
+function useLeftHover(): boolean {
+  const [left, setLeft] = useState(false);
+  useEffect(() => {
+    const look = () => document.hidden && setLeft(true);
+    document.addEventListener("visibilitychange", look);
+    return () => document.removeEventListener("visibilitychange", look);
+  }, []);
+  useEffect(() => {
+    if (!left) return;
+    // A page that comes back may be sent a move to where the pointer was last: that is none.
+    const moved = (ev: PointerEvent) => (ev.movementX || ev.movementY) && setLeft(false);
+    window.addEventListener("pointermove", moved, true);
+    return () => window.removeEventListener("pointermove", moved, true);
+  }, [left]);
+  return left;
+}
+
+/**
+ * Runs `close` when a press starts where the title bar moves the window. Tauri takes such a press
+ * for itself, and no click comes of it; so a menu that closes on a click elsewhere listens here too.
+ */
+export function onTitlePress(close: () => void): () => void {
+  const press = (ev: PointerEvent) => {
+    if (ev.target instanceof Element && ev.target.closest(".titlebar") && !ev.target.closest("button, input, label")) close();
+  };
+  window.addEventListener("pointerdown", press, true);
+  return () => window.removeEventListener("pointerdown", press, true);
+}
+
 /** A caption button's sign, drawn in lines one pixel wide. */
 function Sign({ d }: { d: string }) {
   return (
@@ -58,6 +91,7 @@ const SIGN = {
  */
 export function TitleBar({ version, slotRef }: { version: string; slotRef: React.Ref<HTMLDivElement> }) {
   const maximized = useMaximized();
+  const left = useLeftHover();
   const caption = (name: "minimize" | "toggleMaximize" | "close", label: string, sign: string) => (
     <button
       type="button"
@@ -80,7 +114,7 @@ export function TitleBar({ version, slotRef }: { version: string; slotRef: React
         fine-file {version && <span className="ver">v{version}</span>}
       </div>
       <div ref={slotRef} className="title-search" />
-      <div className="captions">
+      <div className={`captions${left ? " left" : ""}`}>
         {caption("minimize", "최소화", SIGN.minimize)}
         {maximized
           ? caption("toggleMaximize", "이전 크기로", SIGN.restore)

@@ -39,9 +39,10 @@ import { FirstRunGuide, Help, firstRunDone } from "./Help";
 import { isLetter } from "./page";
 import { saveRecent } from "./recent";
 import { whatToShow } from "./resident";
+import { whileSeen } from "./seen";
 import { dragOverWindow, keysNow, pagePoint, takeOwnDrop, trackModifiers } from "./shell";
 import { FavoritesSection, SidebarSection, pinDropAt, sideNavKeys, usePlaces } from "./Sidebar";
-import { TitleBar } from "./TitleBar";
+import { TitleBar, onTitlePress } from "./TitleBar";
 import { Transfers } from "./Transfers";
 import { UpdateBanner, UpdateSettingsDialog, useUpdateOffered } from "./Updater";
 import { driveKey, folderTitle, isSameOrInside, normalizePath, parentOf, pathKey, shown } from "./format";
@@ -372,10 +373,10 @@ export default function App() {
       refreshPlans();
     };
     window.addEventListener("focus", onFocus);
-    const t = setInterval(refreshPlans, 60000);
+    const stop = whileSeen(refreshPlans, 60000);
     return () => {
       window.removeEventListener("focus", onFocus);
-      clearInterval(t);
+      stop();
     };
   }, [refreshAi, refreshPlans]);
 
@@ -437,11 +438,8 @@ export default function App() {
   }, [pane]);
 
   // Watchers start and stop on their own (a drive is plugged in, a watch fails quietly), so the
-  // app asks again now and then; it is a small in-memory answer.
-  useEffect(() => {
-    const t = setInterval(refreshLive, 30000);
-    return () => clearInterval(t);
-  }, [refreshLive]);
+  // app asks again now and then, while its window is seen; it is a small in-memory answer.
+  useEffect(() => whileSeen(() => void refreshLive(), 30000), [refreshLive]);
 
   const liveRef = useRef(live);
   const activeRef = useRef(activeId);
@@ -1154,7 +1152,9 @@ export default function App() {
     window.addEventListener("click", close);
     window.addEventListener("keydown", onKey);
     window.addEventListener("blur", onBlur);
+    const off = onTitlePress(onBlur);
     return () => {
+      off();
       window.removeEventListener("click", close);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("blur", onBlur);

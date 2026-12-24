@@ -765,16 +765,12 @@ async fn update_prepare(app: AppHandle, stop_jobs: Vec<u64>, stop_plan: Option<S
 }
 
 /// The installer did not start (its UAC prompt declined, say) after the
-/// updater had hidden the windows to quit (`cleanup_before_exit`): they come
-/// back, and plans may run again. The app goes on as before.
+/// updater had hidden the windows to quit (`cleanup_before_exit`): the main
+/// one comes back, and plans may run again. The app goes on as before.
 #[tauri::command]
 fn update_install_failed(app: AppHandle) {
     plans::reopen();
-    for w in app.webview_windows().values() {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
+    resident::bring_main(&app);
 }
 
 /// Asking drives can stall (a mapped drive whose server is gone, a disc
@@ -1878,13 +1874,14 @@ const CLOSE_PLAN_PROMPT: &str = "정리 계획을 실행하거나 되돌리는 �
 /// to undo it written down), cancels the jobs, waits for both to clean up
 /// after themselves, then quits. The question is a message box on a thread
 /// of its own, so the window keeps drawing (and the work keeps going) while
-/// it is open. Asked from the tray, it stands alone, over the other windows.
+/// it is open. Asked from the tray, or with the window minimized (its box would
+/// be out of sight with it), it stands alone, over the other windows.
 fn confirm_close(app: &AppHandle, label: &str) {
     static ASKING: AtomicBool = AtomicBool::new(false);
     if ASKING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let window = app.get_webview_window(label).filter(|w| w.is_visible().unwrap_or(false));
+    let window = app.get_webview_window(label).filter(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
     let owner = window.and_then(|w| w.hwnd().ok()).map(|h| h.0 as usize);
     let app = app.clone();
     let prompt = if plans::running() { CLOSE_PLAN_PROMPT } else { CLOSE_PROMPT };

@@ -57,6 +57,7 @@ import { Preview } from "./Preview";
 import { Programs } from "./Programs";
 import { RelocateDialog, Relocations } from "./Relocate";
 import { dragOut, dragRefusal, screenPoint } from "./shell";
+import { onTitlePress } from "./TitleBar";
 import { TreeView, type TreeRefresh } from "./TreeView";
 import {
   driveKey,
@@ -2645,7 +2646,9 @@ export function Explorer({ ref, ...p }: ExplorerProps) {
     const close = () => setMenu(null);
     window.addEventListener("click", close);
     window.addEventListener("blur", close);
+    const off = onTitlePress(close);
     return () => {
+      off();
       window.removeEventListener("click", close);
       window.removeEventListener("blur", close);
     };
