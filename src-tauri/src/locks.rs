@@ -8,9 +8,9 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -82,8 +82,12 @@ pub fn who_uses(paths: &[String]) -> Result<Usage, String> {
 }
 
 /// A third of `time` each at most for the walk, Restart Manager (`manager`)
-/// and the file system's own answers; what one leaves the next has too.
+/// and the file system's own answers; what one leaves the next has too. One
+/// question at a time, its time counted from its turn: files are opened to ask
+/// about them, and another question at that moment would name this app.
 fn who_uses_within(paths: &[String], time: Duration, manager: impl Manager + Send + 'static) -> Result<Usage, String> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let began = Instant::now();
     let mut found = Found { end: Some(began + time / 3), ..Found::default() };
     found.walk(paths)?;
@@ -614,6 +618,31 @@ mod tests {
         assert_eq!((user.name.as_str(), user.service), (THIS_APP, false));
         drop(file);
         assert_eq!(ask(&[&at]), Usage { checked: 1, ..Usage::default() });
+    }
+
+    /// Files are opened for a moment to ask about them: another check at that time would find this app.
+    #[test]
+    fn checks_wait_for_each_other_and_lose_no_time_by_it() {
+        static AT_ONCE: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        let t = Temp::new("turns");
+        let at = t.path("a.txt");
+        fs::write(&at, "x").unwrap();
+        let paths = [at.to_string_lossy().into_owned()];
+        let slow = |_: &[Named]| {
+            MOST.fetch_max(AT_ONCE.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(400));
+            AT_ONCE.fetch_sub(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        };
+        std::thread::scope(|s| {
+            let asked: Vec<_> = (0..4).map(|_| s.spawn(|| who_uses_within(&paths, Duration::from_millis(1_500), slow))).collect();
+            for usage in asked {
+                // The last of them waited for longer than its own time.
+                assert_eq!(usage.join().unwrap(), Ok(Usage { checked: 1, ..Usage::default() }));
+            }
+        });
+        assert_eq!(MOST.load(Ordering::SeqCst), 1);
     }
 
     #[test]
