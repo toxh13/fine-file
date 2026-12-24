@@ -168,7 +168,7 @@ fn load_from(path: &Path) -> Result<PlacesConfig, String> {
 /// Written aside first and then put in place, so a crash midway never
 /// leaves half a file. The temp name is this process's own, so two windows
 /// saving at once do not write into each other's.
-fn save_to(path: &Path, config: &PlacesConfig) -> io::Result<()> {
+pub(crate) fn save_to<T: Serialize>(path: &Path, config: &T) -> io::Result<()> {
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
@@ -232,7 +232,7 @@ fn display_name(path: &str) -> Option<String> {
 }
 
 /// A string value under HKEY_CURRENT_USER.
-fn reg_string(subkey: &str, name: &str) -> Option<String> {
+pub(crate) fn reg_string(subkey: &str, name: &str) -> Option<String> {
     let (key, value) = (crate::win::wide(subkey), crate::win::wide(name));
     let read = |buf: *mut u16, size: &mut u32| unsafe {
         RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.cast(), size)

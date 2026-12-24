@@ -1228,11 +1228,15 @@ pub fn set_window_icons(hwnd: usize) -> bool {
 }
 
 /// A Yes/No question in a Windows message box, "No" the default, over the
-/// window `owner` (an HWND) when given. True for "Yes".
+/// window `owner` (an HWND) when given, else in front of all windows, or it could
+/// open unseen behind them. True for "Yes".
 pub fn ask_yes_no(owner: Option<usize>, title: &str, text: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+    };
+    let alone = if owner.is_none() { MB_SETFOREGROUND | MB_TOPMOST } else { 0 };
     let owner = owner.map_or(null_mut(), |h| h as HANDLE);
-    let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2;
+    let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | alone;
     unsafe { MessageBoxW(owner, wide(text).as_ptr(), wide(title).as_ptr(), style) == IDYES }
 }
 

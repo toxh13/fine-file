@@ -16,6 +16,7 @@ mod preview;
 mod programs;
 mod providers;
 mod purge;
+mod resident;
 mod scan;
 mod shellmenu;
 mod watch;
@@ -1701,11 +1702,17 @@ fn own_page(url: &tauri::Url) -> bool {
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(AppState::default())
+        .manage(resident::Resident::default())
+        .manage(resident::restart_env())
+        // First, so a second start ends before it does anything else.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| resident::second_start(app)))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(navigation_guard())
         .plugin(tauri_plugin_drag::init())
         // Updates (v0.8): plugins.updater in tauri.conf.json; checked and installed from Updater.tsx.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .on_page_load(|webview, load| resident::page_load(webview.app_handle(), webview.label(), load.event()))
         .setup(|app| {
             // The taskbar and Alt+Tab show a window's big icon, which Tauri leaves unset.
             for w in app.webview_windows().values() {
@@ -1724,6 +1731,7 @@ pub fn run() {
             // So is a merge of duplicates into hard links; what it did shows as a job.
             let handle = app.handle().clone();
             std::thread::Builder::new().name("link recovery".into()).spawn(move || ops::recover_links(handle))?;
+            resident::setup(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1808,16 +1816,28 @@ pub fn run() {
             places::places_get,
             places::places_set,
             places::path_kind,
+            resident::app_settings,
+            resident::app_settings_set,
+            resident::show_main,
+            resident::hide_main,
+            resident::quit_app,
+            resident::close_cancelled,
+            resident::hide_quick,
+            resident::open_settings,
+            resident::main_ready,
+            resident::card_height,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
     app.run(|app, event| match event {
-        RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. }
-            if ops::active_jobs() > 0 || plans::running() =>
-        {
+        // No window closes by itself: the app stays, asks or ends as a whole (resident.rs).
+        RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. } => {
             api.prevent_close();
-            confirm_close(app, &label);
+            resident::close_requested(app, &label);
         }
+        RunEvent::WindowEvent { label, event: WindowEvent::Focused(false), .. } => resident::focus_lost(app, &label),
+        // A tray popup's window would keep the app running without its main one.
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == resident::MAIN => app.exit(0),
         RunEvent::Exit => {
             // A plan step under way finishes and is written down in its undo journal; no other starts.
             plans::stop_and_wait(Duration::ZERO);
@@ -1848,13 +1868,14 @@ const CLOSE_PLAN_PROMPT: &str = "정리 계획을 실행하거나 되돌리는 �
 /// to undo it written down), cancels the jobs, waits for both to clean up
 /// after themselves, then quits. The question is a message box on a thread
 /// of its own, so the window keeps drawing (and the work keeps going) while
-/// it is open.
+/// it is open. Asked from the tray, it stands alone, over the other windows.
 fn confirm_close(app: &AppHandle, label: &str) {
     static ASKING: AtomicBool = AtomicBool::new(false);
     if ASKING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let owner = app.get_webview_window(label).and_then(|w| w.hwnd().ok()).map(|h| h.0 as usize);
+    let window = app.get_webview_window(label).filter(|w| w.is_visible().unwrap_or(false));
+    let owner = window.and_then(|w| w.hwnd().ok()).map(|h| h.0 as usize);
     let app = app.clone();
     let prompt = if plans::running() { CLOSE_PLAN_PROMPT } else { CLOSE_PROMPT };
     let asked = std::thread::Builder::new().name("close prompt".into()).spawn(move || {

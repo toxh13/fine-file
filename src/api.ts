@@ -996,3 +996,57 @@ export interface JevFound {
   requests: number;
   elapsed_ms: number;
 }
+
+// ---- v0.14: the app in the tray, its popups and settings (resident.rs) ----------------------
+
+export interface AppSettings {
+  /** Whether closing the window leaves the app in the tray; null: not asked yet (`closeAsked`). */
+  closeToTray: boolean | null;
+  /** Opens the quick panel from anywhere ("Ctrl+Alt+F"); null: turned off. */
+  hotkey: string | null;
+  /** Why the hotkey does not work now, in Korean (another program has it). */
+  hotkeyError: string | null;
+  /** Whether Windows starts the app, without its window. */
+  autostart: boolean;
+}
+
+/** What came up before the main page listened. */
+export interface Waiting {
+  /** A folder to open (as `openFolder`). */
+  path: string | null;
+  /** The app settings are to be opened (as `openSettings`). */
+  settings: boolean;
+  /** The question about closing is still to be asked (as `closeAsked`). */
+  closeAsked: boolean;
+}
+
+export const resident = {
+  appSettings: () => invoke<AppSettings>("app_settings"),
+  /** Rejects (Korean) for a hotkey that is not one; one that is taken is saved, with `hotkeyError`. */
+  appSettingsSet: (closeToTray: boolean | null, hotkey: string | null, autostart: boolean) =>
+    invoke<AppSettings>("app_settings_set", { closeToTray, hotkey, autostart }),
+  /** Brings the window forward, with a folder open when given. */
+  showMain: (path: string | null) => invoke<void>("show_main", { path }),
+  /** Rejects (Korean) when there is no tray icon to come back by. */
+  hideMain: () => invoke<void>("hide_main"),
+  /** Asks first (a Windows message box) while copies or a plan run. */
+  quitApp: () => invoke<void>("quit_app"),
+  /** The question `closeAsked` made the page ask was put away unanswered. */
+  closeCancelled: () => invoke<void>("close_cancelled"),
+  hideQuick: () => invoke<void>("hide_quick"),
+  openSettings: () => invoke<void>("open_settings"),
+  /** Main page, once per load, after listening to `residentEvents`: before it none of them is sent. */
+  mainReady: () => invoke<Waiting>("main_ready"),
+  /** Tray card, whenever its height changes: how high its content is, in CSS pixels. */
+  cardHeight: (height: number) => invoke<void>("card_height", { height }),
+};
+
+export const residentEvents = {
+  /** Main page: the window was closed for the first time; ask whether to stay in the tray. */
+  closeAsked: (f: () => void): Promise<UnlistenFn> => listen("close-asked", () => f()),
+  openFolder: (f: (path: string) => void): Promise<UnlistenFn> =>
+    listen<{ path: string }>("open-folder", (e) => f(e.payload.path)),
+  openSettings: (f: () => void): Promise<UnlistenFn> => listen("open-settings", () => f()),
+  /** Quick panel: it was shown again. The first time may come before the page listens. */
+  quickShown: (f: () => void): Promise<UnlistenFn> => listen("quick-shown", () => f()),
+};

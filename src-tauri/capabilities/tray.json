@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tray",
+  "description": "Capability for the tray card and the quick panel",
+  "windows": ["tray-card", "quick"],
+  "permissions": ["core:default"]
+}
