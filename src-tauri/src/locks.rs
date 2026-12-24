@@ -974,8 +974,14 @@ mod tests {
         let (_, _file) = t.held("open.txt");
         let acl = |args: &[&str]| assert!(Command::new("icacls").arg(&denied).args(args).output().unwrap().status.success());
         acl(&["/deny", "*S-1-1-0:(F)"]);
+        // An elevated CI runner with backup rights opens it all the same.
+        let stopped = win::open_to_ask(&denied).is_err();
         let (all, alone) = (ask(&[&t.0]), ask(&[&denied]));
         acl(&["/remove:d", "*S-1-1-0"]);
+        if !stopped {
+            assert_eq!((me(&all), all.checked, all.skipped), (1, 2, 0));
+            return;
+        }
         assert_eq!((me(&all), all.checked, all.skipped), (1, 1, 1));
         assert_eq!(alone, Usage { skipped: 1, ..Usage::default() });
     }
