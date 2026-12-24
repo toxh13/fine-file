@@ -104,6 +104,8 @@ test("text keeps 4.5:1 on what it is drawn on, light and dark", () => {
     ["accent-text", ["bg", "panel", "hover", "sel"]],
     ["on-accent", ["accent"]],
     ["on-danger", ["danger"]],
+    // The extension written on a file glyph.
+    ["on-file", ["file"]],
     ["danger", ["bg", "panel", "hover", "sel", "err-bg"]],
     ["warn-text", ["panel", "sel", "warn-bg"]],
     ["ok", ["panel"]],

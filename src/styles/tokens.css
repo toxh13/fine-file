@@ -31,6 +31,8 @@
   /* Folder and file glyphs; the bar behind a size, and the ground that deepens with it. */
   --dir: #e8b339;
   --file: #8a939e;
+  /* The extension written on a file glyph; the glyph is much the same grey in the dark. */
+  --on-file: #1b1b1b;
   --bar: #c7dff3;
   --heat: #ffbd7a;
 

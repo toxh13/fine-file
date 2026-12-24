@@ -887,7 +887,7 @@
   font-size: calc(var(--g) * 0.18);
   font-weight: 650;
   letter-spacing: 0.02em;
-  color: var(--panel);
+  color: var(--on-file);
 }
 
 /* ---- icon grid ---- */
