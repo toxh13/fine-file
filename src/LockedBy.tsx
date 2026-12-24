@@ -3,9 +3,12 @@ import { api, type FileUsers } from "./api";
 import { Dialog } from "./Duplicates";
 import { shown } from "./format";
 
+/** Files, and folders, looked at for one question (MOST_FILES and MOST_FOLDERS in locks.rs). */
+const MOST = (2000).toLocaleString();
+
 /**
- * "사용 중인 프로그램 찾기…": the programs that have these files, or files in these folders, open.
- * It only shows them; closing them is the user's to do.
+ * "사용 중인 프로그램 찾기…": the programs that have these files or folders, or what is in them,
+ * open. It only shows them; closing them is the user's to do.
  */
 export function LockedBy({ paths, onClose }: { paths: string[]; onClose(): void }) {
   const [answer, setAnswer] = useState<FileUsers | null>(null);
@@ -44,6 +47,12 @@ export function LockedBy({ paths, onClose }: { paths: string[]; onClose(): void 
 
   const name = shown(paths[0].slice(paths[0].lastIndexOf("\\") + 1));
   const users = answer?.users ?? [];
+  const looked = [
+    answer?.checked && `파일 ${answer.checked.toLocaleString()}개`,
+    answer?.folders && `폴더 ${answer.folders.toLocaleString()}개`,
+  ]
+    .filter(Boolean)
+    .join(", ");
   const nobody =
     answer &&
     !users.length &&
@@ -51,7 +60,9 @@ export function LockedBy({ paths, onClose }: { paths: string[]; onClose(): void 
       ? "지금 이 파일을 쓰는 프로그램이 없어요"
       : answer.skipped
         ? "열 수 없는 항목이라 어떤 프로그램이 쓰는지 확인하지 못했어요"
-        : "확인할 파일이 없어요. 빈 폴더이거나 링크예요");
+        : answer.folders
+          ? "지금 이 폴더를 쓰는 프로그램이 없어요"
+          : "링크가 가리키는 곳은 확인하지 않아요");
 
   return (
     <Dialog className="v04-dialog locked-by" title="사용 중인 프로그램 찾기" onClose={onClose} onBackdrop={onClose}>
@@ -84,16 +95,27 @@ export function LockedBy({ paths, onClose }: { paths: string[]; onClose(): void 
             ))}
           </ul>
         )}
-        {answer?.truncated && (
+        {answer?.truncated && !answer.cut && (
           <p className="v06-note">
-            <b>파일이 많아서 {(answer.checked + answer.skipped).toLocaleString()}개까지만 확인했어요.</b> 나머지 파일을 쓰는 프로그램은 나오지 않아요.
+            <b>
+              안에 든 것이 많아서 파일 {MOST}개, 폴더 {MOST}개까지만 확인했어요.
+            </b>{" "}
+            나머지를 쓰는 프로그램은 나오지 않아요.
+          </p>
+        )}
+        {answer?.cut && (
+          <p className="v06-note">
+            <b>
+              시간이 오래 걸려서 {looked}까지만 확인했어요.
+            </b>{" "}
+            나머지를 쓰는 프로그램은 나오지 않아요.
           </p>
         )}
         {answer !== null && answer.skipped > 0 && (answer.checked > 0 || users.length > 0) && (
           <p className="v06-note">열 수 없는 항목 {answer.skipped.toLocaleString()}개는 확인하지 못했어요. 이 계정에 권한이 없는 항목 등이에요.</p>
         )}
         <p className="v06-note">
-          관리자 권한으로 실행한 프로그램은 나오지 않을 수 있어요. 파일이 아니라 폴더만 열어 둔 프로그램(그 폴더에서 연 터미널 등)도 나오지 않아요.
+          관리자 권한으로 실행한 프로그램은 나오지 않을 수 있어요.
         </p>
       </div>
       <div className="dlg-foot">

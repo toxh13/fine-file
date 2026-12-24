@@ -1807,10 +1807,6 @@
   border-radius: var(--radius-s);
 }
 
-.locked-users[aria-busy="true"] {
-  opacity: 0.6;
-}
-
 .locked-users li {
   display: flex;
   align-items: baseline;

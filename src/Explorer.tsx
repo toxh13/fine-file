@@ -553,7 +553,7 @@ type TabDialog =
   // v0.10.3: files with more than one name, found on disk and made separate again.
   | { kind: "hardlinks" }
   | { kind: "relocs" }
-  // Which programs have these files, or files in these folders, open.
+  // Which programs have these files or folders, or what is in them, open.
   | { kind: "lockedBy"; paths: string[] }
   | { kind: "relocate"; source: Entry }
   // v0.6: the AI settings, the plans, one plan (the AI panel is the side pane's 정리 도우미 now).

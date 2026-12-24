@@ -88,7 +88,7 @@ export interface IndexStale {
   reason: string;
 }
 
-/** A program that has one of the files asked about open. */
+/** A program that has one of the files or folders asked about open. */
 export interface FileUser {
   pid: number;
   /** As the program calls itself, with its file's name when that differs; "fine-file (이 앱)" for this one. */
@@ -102,10 +102,14 @@ export interface FileUsers {
   users: FileUser[];
   /** Files the answer is about. */
   checked: number;
+  /** Folders asked about themselves (a terminal left in one), the nearest first. */
+  folders: number;
   /** Files and folders this account may not open: nothing is known about them. */
   skipped: number;
-  /** There were more than 2,000 files: the rest was not looked at. */
+  /** There were more than 2,000 files or 2,000 folders: the rest was not looked at. */
   truncated: boolean;
+  /** The time was up before all was looked at; `checked` and `folders` say how much was. */
+  cut: boolean;
 }
 
 export const api = {
@@ -129,7 +133,7 @@ export const api = {
   /** Permanent delete; Windows asks first. `moved` holds what is no longer there. */
   deleteForever: (paths: string[]) => invoke<TrashResult>("delete_forever", { paths }),
   liveStatus: () => invoke<LiveStatus[]>("live_status"),
-  /** The programs with these files, or files in these folders, open. Only looks. */
+  /** The programs with these files or folders, or what is in them, open. Only looks. */
   whoUses: (paths: string[]) => invoke<FileUsers>("who_uses", { paths }),
 };
 

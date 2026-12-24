@@ -1338,7 +1338,7 @@ fn turn_now() -> MutexGuard<'static, Option<String>> {
     TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn closing() -> bool {
+pub(crate) fn closing() -> bool {
     CLOSING_NOW.load(Ordering::SeqCst)
 }
 
